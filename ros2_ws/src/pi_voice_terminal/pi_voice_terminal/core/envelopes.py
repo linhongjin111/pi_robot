@@ -92,6 +92,8 @@ class AsrTextEnvelope(JsonEnvelope):
     source_file: str
     language: str | None = None
     error: str | None = None
+    trigger: str = "manual"
+    wake_phrase: str | None = None
 
     @classmethod
     def from_json(cls, raw: str) -> "AsrTextEnvelope":

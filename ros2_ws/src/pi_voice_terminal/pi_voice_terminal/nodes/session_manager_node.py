@@ -13,7 +13,13 @@ from ..core.envelopes import (
     DialogReplyEnvelope,
     PlaybackStateEnvelope,
 )
-from ..core.state_machine import InvalidTransitionError, SessionEvent, SessionEventType, SessionStateMachine
+from ..core.state_machine import (
+    AssistantState,
+    InvalidTransitionError,
+    SessionEvent,
+    SessionEventType,
+    SessionStateMachine,
+)
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
     ASSISTANT_AUDIO_CAPTURE_TOPIC,
@@ -69,6 +75,10 @@ class SessionManagerNode(Node):
 
     def _handle_asr_text(self, msg: String) -> None:
         envelope = AsrTextEnvelope.from_json(msg.data)
+        if self._machine.state is AssistantState.IDLE:
+            self._dispatch(SessionEventType.START_LISTENING, session_id=envelope.session_id)
+            self._dispatch(SessionEventType.END_OF_SPEECH, session_id=envelope.session_id)
+            self._dispatch(SessionEventType.START_ASR, session_id=envelope.session_id)
         self._dispatch(SessionEventType.ASR_COMPLETE, session_id=envelope.session_id)
 
     def _handle_dialog_reply(self, msg: String) -> None:

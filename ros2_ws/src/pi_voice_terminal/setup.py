@@ -24,6 +24,7 @@ setup(
         "console_scripts": [
             "audio_io_node = pi_voice_terminal.nodes.audio_io_node:main",
             "wake_vad_node = pi_voice_terminal.nodes.wake_vad_node:main",
+            "wake_word_node = pi_voice_terminal.nodes.wake_word_node:main",
             "session_manager_node = pi_voice_terminal.nodes.session_manager_node:main",
             "asr_bridge_node = pi_voice_terminal.nodes.asr_bridge_node:main",
             "openclaw_bridge_node = pi_voice_terminal.nodes.openclaw_bridge_node:main",

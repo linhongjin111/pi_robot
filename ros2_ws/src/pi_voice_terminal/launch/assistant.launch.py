@@ -7,6 +7,7 @@ def generate_launch_description() -> LaunchDescription:
         [
             Node(package="pi_voice_terminal", executable="audio_io_node", output="screen"),
             Node(package="pi_voice_terminal", executable="wake_vad_node", output="screen"),
+            Node(package="pi_voice_terminal", executable="wake_word_node", output="screen"),
             Node(package="pi_voice_terminal", executable="session_manager_node", output="screen"),
             Node(package="pi_voice_terminal", executable="asr_bridge_node", output="screen"),
             Node(package="pi_voice_terminal", executable="openclaw_bridge_node", output="screen"),

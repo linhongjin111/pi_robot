@@ -23,6 +23,7 @@ from ..core.topics import (
     ASSISTANT_AUDIO_SEGMENT_TOPIC,
     ASSISTANT_DIALOG_REPLY_TOPIC,
     ASSISTANT_PLAYBACK_STATE_TOPIC,
+    ASSISTANT_WAKE_EVENT_TOPIC,
 )
 
 
@@ -38,6 +39,9 @@ class MetricsNode(Node):
         )
         self._asr_subscription = self.create_subscription(
             String, ASSISTANT_ASR_TEXT_TOPIC, self._handle_asr_text, 10
+        )
+        self._wake_subscription = self.create_subscription(
+            String, ASSISTANT_WAKE_EVENT_TOPIC, self._handle_wake_event, 10
         )
         self._dialog_subscription = self.create_subscription(
             String, ASSISTANT_DIALOG_REPLY_TOPIC, self._handle_dialog_reply, 10
@@ -102,6 +106,18 @@ class MetricsNode(Node):
                 "latency_ms": envelope.latency_ms,
                 "text_chars": len(envelope.text),
                 "error": envelope.error,
+            }
+        )
+
+    def _handle_wake_event(self, msg: String) -> None:
+        envelope = AsrTextEnvelope.from_json(msg.data)
+        self._log_metric(
+            {
+                "metric": "wake_word",
+                "session_id": envelope.session_id,
+                "wake_phrase": envelope.wake_phrase,
+                "trigger": envelope.trigger,
+                "text_chars": len(envelope.text),
             }
         )
 

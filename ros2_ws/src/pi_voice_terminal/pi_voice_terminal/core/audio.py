@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import struct
 import wave
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,13 @@ class TrimmedAudio:
     trimmed_duration_ms: int
     sample_rate_hz: int
     channels: int
+
+
+@dataclass(frozen=True)
+class VoiceWindow:
+    pcm_bytes: bytes
+    rms: float
+    duration_ms: int
 
 
 def build_arecord_command(
@@ -40,6 +48,129 @@ def build_arecord_command(
         str(duration_s),
         output_path,
     ]
+
+
+def build_arecord_stream_command(
+    *,
+    device: str,
+    sample_rate_hz: int,
+    channels: int,
+) -> list[str]:
+    return [
+        "arecord",
+        "-q",
+        "-D",
+        device,
+        "-f",
+        "S16_LE",
+        "-r",
+        str(sample_rate_hz),
+        "-c",
+        str(channels),
+        "-t",
+        "raw",
+    ]
+
+
+def iter_voice_windows(
+    pcm_stream: bytes,
+    *,
+    sample_rate_hz: int,
+    channels: int,
+    frame_ms: int,
+) -> list[VoiceWindow]:
+    sample_width_bytes = 2
+    bytes_per_frame = channels * sample_width_bytes
+    samples_per_window = max(1, int(sample_rate_hz * frame_ms / 1000))
+    window_bytes = samples_per_window * bytes_per_frame
+    windows: list[VoiceWindow] = []
+
+    for offset in range(0, len(pcm_stream), window_bytes):
+        chunk = pcm_stream[offset : offset + window_bytes]
+        if len(chunk) < window_bytes:
+            break
+        windows.append(
+            VoiceWindow(
+                pcm_bytes=chunk,
+                rms=pcm_rms(chunk),
+                duration_ms=_duration_ms(len(chunk) // bytes_per_frame, sample_rate_hz),
+            )
+        )
+    return windows
+
+
+def collect_voiced_segments(
+    windows: list[VoiceWindow],
+    *,
+    rms_threshold: int,
+    preroll_windows: int,
+    trailing_silence_windows: int,
+    min_voiced_windows: int = 2,
+    max_segment_windows: int | None = None,
+) -> list[bytes]:
+    segments: list[bytes] = []
+    prebuffer: deque[bytes] = deque(maxlen=max(0, preroll_windows))
+    current: list[bytes] = []
+    voiced_windows = 0
+    trailing_silence = 0
+
+    for window in windows:
+        is_voiced = window.rms >= rms_threshold
+
+        if current:
+            current.append(window.pcm_bytes)
+            if is_voiced:
+                voiced_windows += 1
+                trailing_silence = 0
+            else:
+                trailing_silence += 1
+
+            if max_segment_windows and len(current) >= max_segment_windows:
+                if voiced_windows >= min_voiced_windows:
+                    segments.append(b"".join(current))
+                current = []
+                voiced_windows = 0
+                trailing_silence = 0
+                prebuffer.clear()
+                continue
+
+            if trailing_silence > trailing_silence_windows:
+                if voiced_windows >= min_voiced_windows:
+                    keep_count = max(0, len(current) - (trailing_silence - trailing_silence_windows))
+                    segments.append(b"".join(current[:keep_count]))
+                current = []
+                voiced_windows = 0
+                trailing_silence = 0
+                prebuffer.clear()
+                continue
+        else:
+            prebuffer.append(window.pcm_bytes)
+            if is_voiced:
+                current = list(prebuffer)
+                voiced_windows = 1
+                trailing_silence = 0
+
+    if current and voiced_windows >= min_voiced_windows:
+        segments.append(b"".join(current))
+
+    return segments
+
+
+def write_pcm_wav(
+    output_path: str,
+    pcm_bytes: bytes,
+    *,
+    sample_rate_hz: int,
+    channels: int,
+    sample_width_bytes: int = 2,
+) -> None:
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(target), "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(sample_width_bytes)
+        writer.setframerate(sample_rate_hz)
+        writer.writeframes(pcm_bytes)
 
 
 def trim_wav_file(
@@ -74,7 +205,7 @@ def trim_wav_file(
     active_windows: list[int] = []
     for window_index, offset in enumerate(range(0, len(pcm_bytes), window_bytes)):
         chunk = pcm_bytes[offset : offset + window_bytes]
-        if _pcm_rms(chunk) >= rms_threshold:
+        if pcm_rms(chunk) >= rms_threshold:
             active_windows.append(window_index)
 
     if active_windows:
@@ -112,7 +243,7 @@ def _duration_ms(frame_count: int, sample_rate_hz: int) -> int:
     return int(frame_count * 1000 / sample_rate_hz)
 
 
-def _pcm_rms(chunk: bytes) -> float:
+def pcm_rms(chunk: bytes) -> float:
     if not chunk:
         return 0.0
 

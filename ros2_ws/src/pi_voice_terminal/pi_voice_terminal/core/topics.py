@@ -1,6 +1,7 @@
 ASSISTANT_AUDIO_CAPTURE_TOPIC = "/assistant/audio_capture"
 ASSISTANT_AUDIO_SEGMENT_TOPIC = "/assistant/audio_segment"
 ASSISTANT_ASR_TEXT_TOPIC = "/assistant/asr_text"
+ASSISTANT_WAKE_EVENT_TOPIC = "/assistant/wake_event"
 ASSISTANT_DIALOG_REPLY_TOPIC = "/assistant/dialog_reply"
 ASSISTANT_TTS_TEXT_TOPIC = "/assistant/tts_text"
 ASSISTANT_STATE_TOPIC = "/assistant/state"

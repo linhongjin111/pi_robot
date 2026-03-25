@@ -64,6 +64,7 @@ Mic
 - [x] 状态流、动作执行和基础指标链路
 - [x] 本地固定时长录音入口
 - [x] 轻量 WAV 能量阈值 VAD 裁剪
+- [x] 常驻唤醒词监听
 - [ ] GPIO / 舵机实机驱动接线
 
 ## Development
@@ -94,6 +95,7 @@ Mic
 - 单会话状态机核心
 - `/assistant/capture_audio` 录音服务
 - 轻量本地 VAD 文件裁剪
+- 常驻唤醒词监听与唤醒词后文本直达对话链路
 - Whisper / OpenClaw / Piper 桥接客户端
 - 白名单技能契约，以及 `query_status` / `set_volume` 的本地执行
 - 基于 ROS2 topics 的主链路节点入口与 launch 文件
@@ -102,6 +104,17 @@ Mic
 ## Manual Flow
 
 当前版本已经能走通“本地录音 -> VAD 裁剪 -> ASR -> OpenClaw -> 动作执行 -> TTS WAV 输出”的主链路。
+
+如果启用了常驻唤醒词，默认短语是 `小派`。流程会变成：
+
+```text
+Mic 常驻监听
+-> 轻量能量阈值分段
+-> Whisper 识别短句
+-> 命中 "小派"
+-> 去掉唤醒词后的文本直接进入 /assistant/asr_text
+-> OpenClaw / TTS 后续链路
+```
 
 如果树莓派已经接好麦克风，可以直接触发一次固定时长录音：
 
@@ -149,9 +162,11 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 - `audio_io_node` 当前是固定录音时长模式，不是按键按下/松开模式
 - `wake_vad_node` 当前使用轻量 RMS 阈值裁剪，不含唤醒词
+- `wake_word_node` 当前是“轻量 VAD + Whisper 文本匹配”方案，不是专用唤醒词模型
 - `action_executor_node` 当前已支持本地 `query_status` 和 `set_volume`
 - `set_led` / `servo_wave` 仍是待接 GPIO 的占位执行
 - `tts_bridge_node` 会把合成音频写到 `logs/tts/`
+- 唤醒词窗口目前按短句优化，长指令更适合后续切到专用 wake word 模型
 
 ## Provider Config
 

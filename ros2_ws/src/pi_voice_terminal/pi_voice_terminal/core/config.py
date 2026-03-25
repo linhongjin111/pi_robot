@@ -42,6 +42,12 @@ class EndpointConfig:
     vad_preroll_ms: int
     vad_postroll_ms: int
     volume_control_name: str
+    wake_word_enabled: bool
+    wake_word_phrase: str
+    wake_word_min_chars: int
+    wake_word_window_seconds: int
+    wake_word_cooldown_ms: int
+    wake_word_trailing_silence_ms: int
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
@@ -65,4 +71,13 @@ class EndpointConfig:
             vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
             vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
             volume_control_name=os.environ.get("ASSISTANT_VOLUME_CONTROL", "Master"),
+            wake_word_enabled=os.environ.get("ASSISTANT_WAKE_WORD_ENABLED", "false").lower()
+            in {"1", "true", "yes", "on"},
+            wake_word_phrase=os.environ.get("ASSISTANT_WAKE_WORD_PHRASE", "小派").strip() or "小派",
+            wake_word_min_chars=_read_int_env("ASSISTANT_WAKE_WORD_MIN_CHARS", 1),
+            wake_word_window_seconds=_read_int_env("ASSISTANT_WAKE_WORD_WINDOW_SECONDS", 3),
+            wake_word_cooldown_ms=_read_int_env("ASSISTANT_WAKE_WORD_COOLDOWN_MS", 2000),
+            wake_word_trailing_silence_ms=_read_int_env(
+                "ASSISTANT_WAKE_WORD_TRAILING_SILENCE_MS", 320
+            ),
         )
