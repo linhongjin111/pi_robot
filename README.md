@@ -95,7 +95,7 @@ Mic
 - `/assistant/capture_audio` 录音服务
 - 轻量本地 VAD 文件裁剪
 - Whisper / OpenClaw / Piper 桥接客户端
-- 白名单技能契约和 dry-run 执行器
+- 白名单技能契约，以及 `query_status` / `set_volume` 的本地执行
 - 基于 ROS2 topics 的主链路节点入口与 launch 文件
 
 ## Manual Flow
@@ -148,7 +148,8 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 - `audio_io_node` 当前是固定录音时长模式，不是按键按下/松开模式
 - `wake_vad_node` 当前使用轻量 RMS 阈值裁剪，不含唤醒词
-- `action_executor_node` 目前仍是 dry-run，不会真的触发 GPIO
+- `action_executor_node` 当前已支持本地 `query_status` 和 `set_volume`
+- `set_led` / `servo_wave` 仍是待接 GPIO 的占位执行
 - `tts_bridge_node` 会把合成音频写到 `logs/tts/`
 
 ## Reference Links

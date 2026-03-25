@@ -5,8 +5,9 @@ from time import monotonic
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
+from ..core.config import EndpointConfig
 from ..core.envelopes import ActionResultEnvelope, DialogReplyEnvelope, TtsRequestEnvelope, now_ms
-from ..core.skills import DryRunActionExecutor
+from ..core.skills import LocalActionExecutor
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
     ASSISTANT_DIALOG_REPLY_TOPIC,
@@ -17,13 +18,19 @@ from ..core.topics import (
 class ActionExecutorNode(Node):
     def __init__(self) -> None:
         super().__init__("action_executor_node")
-        self._executor = DryRunActionExecutor()
+        self._config = EndpointConfig.from_env()
+        self._executor = LocalActionExecutor(
+            volume_control_name=self._config.volume_control_name,
+        )
         self._action_result_publisher = self.create_publisher(String, ASSISTANT_ACTION_RESULT_TOPIC, 10)
         self._tts_request_publisher = self.create_publisher(String, ASSISTANT_TTS_TEXT_TOPIC, 10)
         self._subscription = self.create_subscription(
             String, ASSISTANT_DIALOG_REPLY_TOPIC, self._handle_dialog_reply, 10
         )
-        self.get_logger().info("action_executor_node started with whitelist-only dry-run executor.")
+        self.get_logger().info(
+            "action_executor_node started with local executor; "
+            f"volume_control={self._config.volume_control_name}"
+        )
 
     def _handle_dialog_reply(self, msg: String) -> None:
         dialog = DialogReplyEnvelope.from_json(msg.data)

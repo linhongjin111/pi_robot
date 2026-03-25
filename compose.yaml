@@ -28,6 +28,7 @@ services:
       VAD_RMS_THRESHOLD: ${VAD_RMS_THRESHOLD:-450}
       VAD_PREROLL_MS: ${VAD_PREROLL_MS:-160}
       VAD_POSTROLL_MS: ${VAD_POSTROLL_MS:-240}
+      ASSISTANT_VOLUME_CONTROL: ${ASSISTANT_VOLUME_CONTROL:-Master}
     devices:
       - /dev/snd:/dev/snd
       - /dev/gpiomem:/dev/gpiomem

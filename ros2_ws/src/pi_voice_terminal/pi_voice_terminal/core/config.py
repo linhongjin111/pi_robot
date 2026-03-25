@@ -41,6 +41,7 @@ class EndpointConfig:
     vad_rms_threshold: int
     vad_preroll_ms: int
     vad_postroll_ms: int
+    volume_control_name: str
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
@@ -63,4 +64,5 @@ class EndpointConfig:
             vad_rms_threshold=_read_int_env("VAD_RMS_THRESHOLD", 450),
             vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
             vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
+            volume_control_name=os.environ.get("ASSISTANT_VOLUME_CONTROL", "Master"),
         )
