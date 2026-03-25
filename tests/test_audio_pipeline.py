@@ -3,7 +3,12 @@ import struct
 import wave
 from pathlib import Path
 
-from pi_voice_terminal.core.audio import build_arecord_command, trim_wav_file
+from pi_voice_terminal.core.audio import (
+    build_arecord_command,
+    build_arecord_raw_capture_command,
+    convert_pcm_to_s16_mono,
+    trim_wav_file,
+)
 
 
 def test_build_arecord_command_uses_expected_alsa_parameters() -> None:
@@ -30,6 +35,71 @@ def test_build_arecord_command_uses_expected_alsa_parameters() -> None:
         "6",
         "/tmp/capture.wav",
     ]
+
+
+def test_build_arecord_raw_capture_command_uses_expected_parameters() -> None:
+    command = build_arecord_raw_capture_command(
+        device="hw:3,0",
+        sample_rate_hz=48000,
+        channels=2,
+        duration_s=3,
+        sample_format="S32_LE",
+    )
+
+    assert command == [
+        "arecord",
+        "-q",
+        "-D",
+        "hw:3,0",
+        "-f",
+        "S32_LE",
+        "-r",
+        "48000",
+        "-c",
+        "2",
+        "-d",
+        "3",
+        "-t",
+        "raw",
+    ]
+
+
+def test_convert_pcm_to_s16_mono_selects_left_channel_and_downsamples() -> None:
+    left = [1000, 2000, 3000, 4000, 5000, 6000]
+    right = [0] * len(left)
+    interleaved: list[int] = []
+    for lhs, rhs in zip(left, right, strict=True):
+        interleaved.extend([lhs << 16, rhs << 16])
+
+    pcm_bytes = struct.pack(f"<{len(interleaved)}i", *interleaved)
+    converted = convert_pcm_to_s16_mono(
+        pcm_bytes,
+        input_sample_format="S32_LE",
+        input_channels=2,
+        input_sample_rate_hz=48000,
+        output_sample_rate_hz=16000,
+        channel_select="left",
+    )
+
+    samples = struct.unpack(f"<{len(converted) // 2}h", converted)
+    assert list(samples) == [1000, 4000]
+
+
+def test_convert_pcm_to_s16_mono_ignores_partial_frame_tail() -> None:
+    interleaved = [1200 << 16, 0, 2400 << 16, 0]
+    pcm_bytes = struct.pack(f"<{len(interleaved)}i", *interleaved) + b"\x01\x02"
+
+    converted = convert_pcm_to_s16_mono(
+        pcm_bytes,
+        input_sample_format="S32_LE",
+        input_channels=2,
+        input_sample_rate_hz=48000,
+        output_sample_rate_hz=48000,
+        channel_select="left",
+    )
+
+    samples = struct.unpack(f"<{len(converted) // 2}h", converted)
+    assert list(samples) == [1200, 2400]
 
 
 def test_trim_wav_file_removes_leading_and_trailing_silence(tmp_path: Path) -> None:

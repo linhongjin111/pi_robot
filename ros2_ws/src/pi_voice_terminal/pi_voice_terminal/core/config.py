@@ -39,6 +39,13 @@ def _read_bool_env(name: str, default: bool) -> bool:
     return default
 
 
+def _normalize_channel_select(value: str | None) -> str:
+    normalized = (value or "left").strip().lower()
+    if normalized in {"left", "right"}:
+        return normalized
+    return "left"
+
+
 @dataclass(frozen=True)
 class EndpointConfig:
     whisper_base_url: str
@@ -48,6 +55,11 @@ class EndpointConfig:
     assistant_log_dir: str
     playback_enabled: bool
     audio_capture_device: str
+    audio_playback_device: str
+    audio_capture_source_sample_rate_hz: int
+    audio_capture_source_channels: int
+    audio_capture_source_sample_format: str
+    audio_capture_channel_select: str
     audio_capture_seconds: int
     audio_sample_rate_hz: int
     audio_channels: int
@@ -84,6 +96,22 @@ class EndpointConfig:
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
             playback_enabled=_read_bool_env("ASSISTANT_PLAYBACK_ENABLED", True),
             audio_capture_device=os.environ.get("AUDIO_CAPTURE_DEVICE", "default"),
+            audio_playback_device=os.environ.get("AUDIO_PLAYBACK_DEVICE", "default"),
+            audio_capture_source_sample_rate_hz=_read_int_env(
+                "AUDIO_CAPTURE_SOURCE_SAMPLE_RATE_HZ",
+                _read_int_env("AUDIO_SAMPLE_RATE_HZ", 16000),
+            ),
+            audio_capture_source_channels=_read_int_env(
+                "AUDIO_CAPTURE_SOURCE_CHANNELS",
+                _read_int_env("AUDIO_CHANNELS", 1),
+            ),
+            audio_capture_source_sample_format=os.environ.get(
+                "AUDIO_CAPTURE_SOURCE_SAMPLE_FORMAT",
+                "S16_LE",
+            ),
+            audio_capture_channel_select=_normalize_channel_select(
+                os.environ.get("AUDIO_CAPTURE_CHANNEL_SELECT", "left")
+            ),
             audio_capture_seconds=_read_int_env("AUDIO_CAPTURE_SECONDS", 6),
             audio_sample_rate_hz=_read_int_env("AUDIO_SAMPLE_RATE_HZ", 16000),
             audio_channels=_read_int_env("AUDIO_CHANNELS", 1),

@@ -209,6 +209,22 @@ ros2 topic pub --once /assistant/dialog_reply std_msgs/msg/String \
 
 关灯时把 `true` 改成 `false` 即可。若不传 `color`，系统会使用 `ASSISTANT_LED_DEFAULT_COLOR`。
 
+## Raspberry Pi Audio Device
+
+当前 `INMP441 + I2S` 功放这套接线，建议把应用层显式绑到 `Google voiceHAT` 这张 ALSA 卡：
+
+```bash
+AUDIO_CAPTURE_DEVICE=hw:CARD=sndrpigooglevoi,DEV=0
+AUDIO_PLAYBACK_DEVICE=plughw:CARD=sndrpigooglevoi,DEV=0
+AUDIO_CAPTURE_SOURCE_SAMPLE_RATE_HZ=48000
+AUDIO_CAPTURE_SOURCE_CHANNELS=2
+AUDIO_CAPTURE_SOURCE_SAMPLE_FORMAT=S32_LE
+AUDIO_CAPTURE_CHANNEL_SELECT=left
+```
+
+这样 `arecord` / `aplay` 会固定走 I2S 麦克风和 I2S 功放，不会误用 HDMI 或 3.5mm 输出。
+这里录音建议直接走 `hw:`，因为 `INMP441` 的原始输入是 `48k / 32bit / stereo slot`，应用会显式提取左声道并转换成 `16k / mono` 给 VAD/ASR。播放继续走 `plughw:`，让 ALSA 负责把 Piper 输出适配到 I2S 功放。
+
 ## Provider Config
 
 当前默认远端模型提供方按 `DeepSeek` 准备：

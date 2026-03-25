@@ -11,7 +11,13 @@ from uuid import uuid4
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
-from ..core.audio import build_arecord_stream_command, pcm_rms, write_pcm_wav
+from ..core.audio import (
+    alsa_sample_width_bytes,
+    build_arecord_stream_command,
+    convert_pcm_to_s16_mono,
+    pcm_rms,
+    write_pcm_wav,
+)
 from ..core.clients import WhisperHttpClient
 from ..core.config import EndpointConfig
 from ..core.envelopes import AsrTextEnvelope, now_ms
@@ -31,7 +37,7 @@ class WakeWordNode(Node):
         self._stop_event = Event()
         self._worker: Thread | None = None
         self._last_wake_at = 0.0
-        self._window_bytes = self._compute_window_bytes()
+        self._source_window_bytes = self._compute_source_window_bytes()
         self._preroll_windows = max(0, self._config.vad_preroll_ms // self._config.vad_frame_ms)
         self._trailing_silence_windows = max(
             1, self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms
@@ -53,11 +59,13 @@ class WakeWordNode(Node):
             self._worker.join(timeout=2.0)
         return super().destroy_node()
 
-    def _compute_window_bytes(self) -> int:
+    def _compute_source_window_bytes(self) -> int:
         samples_per_window = max(
-            1, int(self._config.audio_sample_rate_hz * self._config.vad_frame_ms / 1000)
+            1,
+            int(self._config.audio_capture_source_sample_rate_hz * self._config.vad_frame_ms / 1000),
         )
-        return samples_per_window * self._config.audio_channels * 2
+        sample_width = alsa_sample_width_bytes(self._config.audio_capture_source_sample_format)
+        return samples_per_window * self._config.audio_capture_source_channels * sample_width
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -70,8 +78,9 @@ class WakeWordNode(Node):
     def _listen_once(self) -> None:
         command = build_arecord_stream_command(
             device=self._config.audio_capture_device,
-            sample_rate_hz=self._config.audio_sample_rate_hz,
-            channels=self._config.audio_channels,
+            sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+            channels=self._config.audio_capture_source_channels,
+            sample_format=self._config.audio_capture_source_sample_format,
         )
         process = subprocess.Popen(
             command,
@@ -232,13 +241,21 @@ class WakeWordNode(Node):
             if deadline is not None and monotonic() > deadline:
                 return None
 
-            window = stream.read(self._window_bytes)
-            if len(window) < self._window_bytes:
+            window = stream.read(self._source_window_bytes)
+            if len(window) < self._source_window_bytes:
                 raise RuntimeError("audio stream ended unexpectedly")
 
-            is_voiced = pcm_rms(window) >= self._config.vad_rms_threshold
+            converted_window = convert_pcm_to_s16_mono(
+                window,
+                input_sample_format=self._config.audio_capture_source_sample_format,
+                input_channels=self._config.audio_capture_source_channels,
+                input_sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+                output_sample_rate_hz=self._config.audio_sample_rate_hz,
+                channel_select=self._config.audio_capture_channel_select,
+            )
+            is_voiced = pcm_rms(converted_window) >= self._config.vad_rms_threshold
             if current:
-                current.append(window)
+                current.append(converted_window)
                 if is_voiced:
                     voiced_windows += 1
                     trailing_silence = 0
@@ -268,7 +285,7 @@ class WakeWordNode(Node):
                     )
                     return b"".join(current[:keep_count])
             else:
-                prebuffer.append(window)
+                prebuffer.append(converted_window)
                 if is_voiced:
                     current = list(prebuffer)
                     voiced_windows = 1

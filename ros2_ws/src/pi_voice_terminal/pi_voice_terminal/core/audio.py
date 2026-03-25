@@ -25,6 +25,17 @@ class VoiceWindow:
     duration_ms: int
 
 
+def alsa_sample_width_bytes(sample_format: str) -> int:
+    widths = {
+        "S16_LE": 2,
+        "S32_LE": 4,
+    }
+    try:
+        return widths[sample_format]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported ALSA sample format: {sample_format}") from exc
+
+
 def build_arecord_command(
     *,
     device: str,
@@ -32,6 +43,7 @@ def build_arecord_command(
     channels: int,
     duration_s: int,
     output_path: str,
+    sample_format: str = "S16_LE",
 ) -> list[str]:
     return [
         "arecord",
@@ -39,7 +51,7 @@ def build_arecord_command(
         "-D",
         device,
         "-f",
-        "S16_LE",
+        sample_format,
         "-r",
         str(sample_rate_hz),
         "-c",
@@ -50,11 +62,13 @@ def build_arecord_command(
     ]
 
 
-def build_arecord_stream_command(
+def build_arecord_raw_capture_command(
     *,
     device: str,
     sample_rate_hz: int,
     channels: int,
+    duration_s: int,
+    sample_format: str = "S16_LE",
 ) -> list[str]:
     return [
         "arecord",
@@ -62,7 +76,32 @@ def build_arecord_stream_command(
         "-D",
         device,
         "-f",
-        "S16_LE",
+        sample_format,
+        "-r",
+        str(sample_rate_hz),
+        "-c",
+        str(channels),
+        "-d",
+        str(duration_s),
+        "-t",
+        "raw",
+    ]
+
+
+def build_arecord_stream_command(
+    *,
+    device: str,
+    sample_rate_hz: int,
+    channels: int,
+    sample_format: str = "S16_LE",
+) -> list[str]:
+    return [
+        "arecord",
+        "-q",
+        "-D",
+        device,
+        "-f",
+        sample_format,
         "-r",
         str(sample_rate_hz),
         "-c",
@@ -70,6 +109,54 @@ def build_arecord_stream_command(
         "-t",
         "raw",
     ]
+
+
+def convert_pcm_to_s16_mono(
+    pcm_bytes: bytes,
+    *,
+    input_sample_format: str,
+    input_channels: int,
+    input_sample_rate_hz: int,
+    output_sample_rate_hz: int,
+    channel_select: str = "left",
+) -> bytes:
+    if input_channels < 1:
+        raise ValueError("input_channels must be >= 1")
+    if output_sample_rate_hz <= 0 or input_sample_rate_hz <= 0:
+        raise ValueError("sample rates must be positive")
+    if not pcm_bytes:
+        return b""
+
+    channel_index = 0 if channel_select == "left" else min(1, input_channels - 1)
+    sample_width = alsa_sample_width_bytes(input_sample_format)
+    frame_width = input_channels * sample_width
+    remainder = len(pcm_bytes) % frame_width
+    if remainder:
+        pcm_bytes = pcm_bytes[: len(pcm_bytes) - remainder]
+        if not pcm_bytes:
+            return b""
+
+    if input_sample_format == "S16_LE":
+        frame_values = struct.unpack(f"<{len(pcm_bytes) // 2}h", pcm_bytes)
+        selected = frame_values[channel_index::input_channels]
+    elif input_sample_format == "S32_LE":
+        frame_values = struct.unpack(f"<{len(pcm_bytes) // 4}i", pcm_bytes)
+        selected = [max(-32768, min(32767, value >> 16)) for value in frame_values[channel_index::input_channels]]
+    else:
+        raise ValueError(f"Unsupported input sample format: {input_sample_format}")
+
+    if output_sample_rate_hz == input_sample_rate_hz:
+        return struct.pack(f"<{len(selected)}h", *selected)
+
+    ratio = input_sample_rate_hz / output_sample_rate_hz
+    converted: list[int] = []
+    position = 0.0
+    length = len(selected)
+    while int(position) < length:
+        converted.append(selected[int(position)])
+        position += ratio
+
+    return struct.pack(f"<{len(converted)}h", *converted)
 
 
 def iter_voice_windows(

@@ -25,7 +25,10 @@ class TtsBridgeNode(Node):
         )
         self._output_dir = Path(self._config.assistant_log_dir) / "tts"
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        self.get_logger().info(f"Piper endpoint set to {self._config.piper_base_url}")
+        self.get_logger().info(
+            f"Piper endpoint set to {self._config.piper_base_url}; "
+            f"playback_device={self._config.audio_playback_device}"
+        )
 
     def _handle_tts_text(self, msg: String) -> None:
         request = TtsRequestEnvelope.from_json(msg.data)
@@ -61,7 +64,7 @@ class TtsBridgeNode(Node):
                     )
                 )
                 subprocess.run(
-                    ["aplay", "-q", str(audio_path)],
+                    ["aplay", "-q", "-D", self._config.audio_playback_device, str(audio_path)],
                     check=True,
                     timeout=max(10, min(120, len(request.text) * 2)),
                 )

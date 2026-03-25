@@ -9,7 +9,12 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from ._ros import Node, rclpy, require_rclpy
-from ..core.audio import build_arecord_command
+from ..core.audio import (
+    build_arecord_command,
+    build_arecord_raw_capture_command,
+    convert_pcm_to_s16_mono,
+    write_pcm_wav,
+)
 from ..core.config import EndpointConfig
 from ..core.envelopes import AudioCaptureEnvelope, now_ms
 from ..core.topics import ASSISTANT_AUDIO_CAPTURE_TOPIC, ASSISTANT_CAPTURE_AUDIO_SERVICE
@@ -46,22 +51,61 @@ class AudioIONode(Node):
         session_id = uuid4().hex
         session_started_at_ms = now_ms()
         output_path = self._raw_dir / f"{session_id}.wav"
-        command = build_arecord_command(
-            device=self._config.audio_capture_device,
-            sample_rate_hz=self._config.audio_sample_rate_hz,
-            channels=self._config.audio_channels,
-            duration_s=self._config.audio_capture_seconds,
-            output_path=str(output_path),
+        needs_transform = (
+            self._config.audio_capture_source_sample_format != "S16_LE"
+            or self._config.audio_capture_source_sample_rate_hz != self._config.audio_sample_rate_hz
+            or self._config.audio_capture_source_channels != self._config.audio_channels
+            or self._config.audio_capture_channel_select != "left"
         )
+
+        if needs_transform:
+            command = build_arecord_raw_capture_command(
+                device=self._config.audio_capture_device,
+                sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+                channels=self._config.audio_capture_source_channels,
+                duration_s=self._config.audio_capture_seconds,
+                sample_format=self._config.audio_capture_source_sample_format,
+            )
+        else:
+            command = build_arecord_command(
+                device=self._config.audio_capture_device,
+                sample_rate_hz=self._config.audio_sample_rate_hz,
+                channels=self._config.audio_channels,
+                duration_s=self._config.audio_capture_seconds,
+                output_path=str(output_path),
+                sample_format=self._config.audio_capture_source_sample_format,
+            )
 
         self._busy = True
         started = monotonic()
         try:
-            subprocess.run(
-                command,
-                check=True,
-                timeout=max(2, self._config.audio_capture_seconds + 2),
-            )
+            if needs_transform:
+                completed = subprocess.run(
+                    command,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    timeout=max(2, self._config.audio_capture_seconds + 2),
+                )
+                converted = convert_pcm_to_s16_mono(
+                    completed.stdout,
+                    input_sample_format=self._config.audio_capture_source_sample_format,
+                    input_channels=self._config.audio_capture_source_channels,
+                    input_sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+                    output_sample_rate_hz=self._config.audio_sample_rate_hz,
+                    channel_select=self._config.audio_capture_channel_select,
+                )
+                write_pcm_wav(
+                    str(output_path),
+                    converted,
+                    sample_rate_hz=self._config.audio_sample_rate_hz,
+                    channels=self._config.audio_channels,
+                )
+            else:
+                subprocess.run(
+                    command,
+                    check=True,
+                    timeout=max(2, self._config.audio_capture_seconds + 2),
+                )
             duration_ms = int((monotonic() - started) * 1000)
         except FileNotFoundError:
             response.success = False
