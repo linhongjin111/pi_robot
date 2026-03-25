@@ -60,7 +60,9 @@ Mic
 - [x] Compose 骨架
 - [x] ROS2 节点骨架
 - [x] 本地状态机核心与动作契约
-- [ ] ASR / OpenClaw / Piper 真实桥接实现
+- [x] ASR / OpenClaw / Piper 真实桥接实现
+- [x] 状态流、动作执行和基础指标链路
+- [ ] 本地录音/VAD/GPIO 实机接线
 
 ## Development
 
@@ -88,8 +90,39 @@ Mic
 - Compose 和容器骨架
 - ROS2 Python 包结构
 - 单会话状态机核心
+- Whisper / OpenClaw / Piper 桥接客户端
 - 白名单技能契约和 dry-run 执行器
-- 基础节点入口与 launch 文件
+- 基于 ROS2 topics 的主链路节点入口与 launch 文件
+
+## Manual Flow
+
+当前版本已经能走通“文件音频片段 -> ASR -> OpenClaw -> 动作执行 -> TTS WAV 输出”的主链路。
+
+在容器启动后，可以用一个手工消息触发链路：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cd /workspace/ros2_ws
+source install/setup.bash
+
+ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
+  "{data: '{\"session_id\":\"demo-1\",\"file_path\":\"/workspace/state/demo.wav\",\"created_at_ms\":1710000000000,\"session_started_at_ms\":1710000000000,\"language\":\"zh\"}'}"
+```
+
+链路输出：
+
+- `/assistant/asr_text`
+- `/assistant/dialog_reply`
+- `/assistant/action_result`
+- `/assistant/tts_text`
+- `/assistant/playback_state`
+- `/assistant/state`
+
+说明：
+
+- `audio_io_node` 和 `wake_vad_node` 仍是待接实机音频的占位节点
+- `action_executor_node` 目前仍是 dry-run，不会真的触发 GPIO
+- `tts_bridge_node` 会把合成音频写到 `logs/tts/`
 
 ## Reference Links
 

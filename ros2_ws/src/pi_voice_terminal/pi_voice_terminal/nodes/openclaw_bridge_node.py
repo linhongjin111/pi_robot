@@ -1,14 +1,73 @@
 from __future__ import annotations
 
+from time import monotonic
+
+from std_msgs.msg import String
+
 from ._ros import Node, rclpy, require_rclpy
+from ..core.clients import OpenClawGatewayClient
 from ..core.config import EndpointConfig
+from ..core.envelopes import AsrTextEnvelope, DialogReplyEnvelope, now_ms
+from ..core.topics import ASSISTANT_ASR_TEXT_TOPIC, ASSISTANT_DIALOG_REPLY_TOPIC
 
 
 class OpenClawBridgeNode(Node):
     def __init__(self) -> None:
         super().__init__("openclaw_bridge_node")
         self._config = EndpointConfig.from_env()
+        self._client = OpenClawGatewayClient(
+            self._config.openclaw_ws_url,
+            token=self._config.openclaw_token,
+        )
+        self._publisher = self.create_publisher(String, ASSISTANT_DIALOG_REPLY_TOPIC, 10)
+        self._subscription = self.create_subscription(
+            String, ASSISTANT_ASR_TEXT_TOPIC, self._handle_asr_text, 10
+        )
         self.get_logger().info(f"OpenClaw WS endpoint set to {self._config.openclaw_ws_url}")
+
+    def _handle_asr_text(self, msg: String) -> None:
+        asr = AsrTextEnvelope.from_json(msg.data)
+        if not asr.text.strip():
+            fallback = DialogReplyEnvelope(
+                session_id=asr.session_id,
+                reply_text="没听清，请再说一遍。",
+                created_at_ms=now_ms(),
+                session_started_at_ms=asr.session_started_at_ms,
+                latency_ms=0,
+                error=asr.error or "empty transcription",
+            )
+            self._publisher.publish(String(data=fallback.to_json()))
+            return
+
+        started = monotonic()
+        try:
+            result = self._client.send_chat(
+                session_key=f"assistant:{asr.session_id}",
+                message=asr.text,
+            )
+            envelope = DialogReplyEnvelope(
+                session_id=asr.session_id,
+                reply_text=result.reply_text or "好的。",
+                created_at_ms=now_ms(),
+                session_started_at_ms=asr.session_started_at_ms,
+                latency_ms=int((monotonic() - started) * 1000),
+                actions=[
+                    {"name": action.name, "arguments": action.arguments} for action in result.actions
+                ],
+                run_id=result.run_id,
+            )
+        except Exception as exc:
+            self.get_logger().error(f"OpenClaw request failed: {exc}")
+            envelope = DialogReplyEnvelope(
+                session_id=asr.session_id,
+                reply_text="网络暂时不可用，请稍后再试。",
+                created_at_ms=now_ms(),
+                session_started_at_ms=asr.session_started_at_ms,
+                latency_ms=int((monotonic() - started) * 1000),
+                error=str(exc),
+            )
+
+        self._publisher.publish(String(data=envelope.to_json()))
 
 
 def main(args: list[str] | None = None) -> None:

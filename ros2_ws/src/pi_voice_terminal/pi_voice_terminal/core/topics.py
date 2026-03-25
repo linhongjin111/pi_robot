@@ -1,0 +1,10 @@
+ASSISTANT_AUDIO_SEGMENT_TOPIC = "/assistant/audio_segment"
+ASSISTANT_ASR_TEXT_TOPIC = "/assistant/asr_text"
+ASSISTANT_DIALOG_REPLY_TOPIC = "/assistant/dialog_reply"
+ASSISTANT_TTS_TEXT_TOPIC = "/assistant/tts_text"
+ASSISTANT_STATE_TOPIC = "/assistant/state"
+ASSISTANT_PLAYBACK_STATE_TOPIC = "/assistant/playback_state"
+ASSISTANT_ACTION_RESULT_TOPIC = "/assistant/action_result"
+
+ASSISTANT_INTERRUPT_PLAYBACK_SERVICE = "/assistant/interrupt_playback"
+ASSISTANT_QUERY_STATUS_SERVICE = "/assistant/query_status"
