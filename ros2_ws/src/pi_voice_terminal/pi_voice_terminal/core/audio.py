@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import math
+import struct
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class TrimmedAudio:
+    output_path: str
+    voiced: bool
+    original_duration_ms: int
+    trimmed_duration_ms: int
+    sample_rate_hz: int
+    channels: int
+
+
+def build_arecord_command(
+    *,
+    device: str,
+    sample_rate_hz: int,
+    channels: int,
+    duration_s: int,
+    output_path: str,
+) -> list[str]:
+    return [
+        "arecord",
+        "-q",
+        "-D",
+        device,
+        "-f",
+        "S16_LE",
+        "-r",
+        str(sample_rate_hz),
+        "-c",
+        str(channels),
+        "-d",
+        str(duration_s),
+        output_path,
+    ]
+
+
+def trim_wav_file(
+    input_path: str,
+    output_path: str,
+    *,
+    frame_ms: int = 32,
+    rms_threshold: int = 450,
+    preroll_ms: int = 160,
+    postroll_ms: int = 240,
+) -> TrimmedAudio:
+    source = Path(input_path)
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    with wave.open(str(source), "rb") as reader:
+        channels = reader.getnchannels()
+        sample_width_bytes = reader.getsampwidth()
+        sample_rate_hz = reader.getframerate()
+        frame_count = reader.getnframes()
+        pcm_bytes = reader.readframes(frame_count)
+
+    if sample_width_bytes != 2:
+        raise ValueError(
+            "Only 16-bit PCM WAV files are supported for local VAD trimming"
+        )
+
+    bytes_per_frame = channels * sample_width_bytes
+    samples_per_window = max(1, int(sample_rate_hz * frame_ms / 1000))
+    window_bytes = samples_per_window * bytes_per_frame
+
+    active_windows: list[int] = []
+    for window_index, offset in enumerate(range(0, len(pcm_bytes), window_bytes)):
+        chunk = pcm_bytes[offset : offset + window_bytes]
+        if _pcm_rms(chunk) >= rms_threshold:
+            active_windows.append(window_index)
+
+    if active_windows:
+        preroll_windows = math.ceil(preroll_ms / frame_ms)
+        postroll_windows = math.ceil(postroll_ms / frame_ms)
+        start_window = max(0, active_windows[0] - preroll_windows)
+        end_window = active_windows[-1] + postroll_windows + 1
+        start_byte = start_window * window_bytes
+        end_byte = min(len(pcm_bytes), end_window * window_bytes)
+        trimmed_bytes = pcm_bytes[start_byte:end_byte]
+        voiced = True
+    else:
+        trimmed_bytes = pcm_bytes
+        voiced = False
+
+    with wave.open(str(target), "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(sample_width_bytes)
+        writer.setframerate(sample_rate_hz)
+        writer.writeframes(trimmed_bytes)
+
+    return TrimmedAudio(
+        output_path=str(target),
+        voiced=voiced,
+        original_duration_ms=_duration_ms(frame_count, sample_rate_hz),
+        trimmed_duration_ms=_duration_ms(len(trimmed_bytes) // bytes_per_frame, sample_rate_hz),
+        sample_rate_hz=sample_rate_hz,
+        channels=channels,
+    )
+
+
+def _duration_ms(frame_count: int, sample_rate_hz: int) -> int:
+    if sample_rate_hz <= 0:
+        return 0
+    return int(frame_count * 1000 / sample_rate_hz)
+
+
+def _pcm_rms(chunk: bytes) -> float:
+    if not chunk:
+        return 0.0
+
+    total = 0
+    count = 0
+    for (sample,) in struct.iter_unpack("<h", chunk[: len(chunk) - (len(chunk) % 2)]):
+        total += sample * sample
+        count += 1
+
+    if count == 0:
+        return 0.0
+
+    return math.sqrt(total / count)

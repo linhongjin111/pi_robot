@@ -8,6 +8,7 @@ from ..core.envelopes import (
     ActionResultEnvelope,
     AssistantStateEnvelope,
     AsrTextEnvelope,
+    AudioCaptureEnvelope,
     AudioSegmentEnvelope,
     DialogReplyEnvelope,
     PlaybackStateEnvelope,
@@ -15,6 +16,7 @@ from ..core.envelopes import (
 from ..core.state_machine import InvalidTransitionError, SessionEvent, SessionEventType, SessionStateMachine
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
+    ASSISTANT_AUDIO_CAPTURE_TOPIC,
     ASSISTANT_AUDIO_SEGMENT_TOPIC,
     ASSISTANT_ASR_TEXT_TOPIC,
     ASSISTANT_DIALOG_REPLY_TOPIC,
@@ -30,6 +32,9 @@ class SessionManagerNode(Node):
         super().__init__("session_manager_node")
         self._machine = SessionStateMachine()
         self._state_publisher = self.create_publisher(String, ASSISTANT_STATE_TOPIC, 10)
+        self._capture_subscription = self.create_subscription(
+            String, ASSISTANT_AUDIO_CAPTURE_TOPIC, self._handle_audio_capture, 10
+        )
         self._audio_subscription = self.create_subscription(
             String, ASSISTANT_AUDIO_SEGMENT_TOPIC, self._handle_audio_segment, 10
         )
@@ -53,13 +58,13 @@ class SessionManagerNode(Node):
         )
         self.get_logger().info(f"session_manager_node started in state {self._machine.state.value}")
 
+    def _handle_audio_capture(self, msg: String) -> None:
+        envelope = AudioCaptureEnvelope.from_json(msg.data)
+        self._dispatch(SessionEventType.START_LISTENING, session_id=envelope.session_id)
+
     def _handle_audio_segment(self, msg: String) -> None:
         envelope = AudioSegmentEnvelope.from_json(msg.data)
-        for event_type in (
-            SessionEventType.START_LISTENING,
-            SessionEventType.END_OF_SPEECH,
-            SessionEventType.START_ASR,
-        ):
+        for event_type in (SessionEventType.END_OF_SPEECH, SessionEventType.START_ASR):
             self._dispatch(event_type, session_id=envelope.session_id)
 
     def _handle_asr_text(self, msg: String) -> None:

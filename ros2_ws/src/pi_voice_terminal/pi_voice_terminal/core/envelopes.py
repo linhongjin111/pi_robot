@@ -52,6 +52,22 @@ class JsonEnvelope:
 
 
 @dataclass(frozen=True)
+class AudioCaptureEnvelope(JsonEnvelope):
+    session_id: str
+    file_path: str
+    created_at_ms: int
+    session_started_at_ms: int
+    duration_ms: int
+    sample_rate_hz: int = 16000
+    channels: int = 1
+
+    @classmethod
+    def from_json(cls, raw: str) -> "AudioCaptureEnvelope":
+        data = json.loads(raw)
+        return cls(**data)
+
+
+@dataclass(frozen=True)
 class AudioSegmentEnvelope(JsonEnvelope):
     session_id: str
     file_path: str

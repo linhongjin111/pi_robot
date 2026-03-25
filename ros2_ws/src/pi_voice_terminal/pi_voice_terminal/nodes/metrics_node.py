@@ -11,12 +11,14 @@ from ._ros import Node, rclpy, require_rclpy
 from ..core.envelopes import (
     ActionResultEnvelope,
     AsrTextEnvelope,
+    AudioCaptureEnvelope,
     AudioSegmentEnvelope,
     DialogReplyEnvelope,
     PlaybackStateEnvelope,
 )
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
+    ASSISTANT_AUDIO_CAPTURE_TOPIC,
     ASSISTANT_ASR_TEXT_TOPIC,
     ASSISTANT_AUDIO_SEGMENT_TOPIC,
     ASSISTANT_DIALOG_REPLY_TOPIC,
@@ -28,6 +30,9 @@ class MetricsNode(Node):
     def __init__(self) -> None:
         super().__init__("metrics_node")
         self._started_at = monotonic()
+        self._capture_subscription = self.create_subscription(
+            String, ASSISTANT_AUDIO_CAPTURE_TOPIC, self._handle_audio_capture, 10
+        )
         self._audio_subscription = self.create_subscription(
             String, ASSISTANT_AUDIO_SEGMENT_TOPIC, self._handle_audio_segment, 10
         )
@@ -45,6 +50,19 @@ class MetricsNode(Node):
         )
         self._timer = self.create_timer(10.0, self._emit_health)
         self.get_logger().info("metrics_node initialized.")
+
+    def _handle_audio_capture(self, msg: String) -> None:
+        envelope = AudioCaptureEnvelope.from_json(msg.data)
+        self._log_metric(
+            {
+                "metric": "audio_capture",
+                "session_id": envelope.session_id,
+                "duration_ms": envelope.duration_ms,
+                "sample_rate_hz": envelope.sample_rate_hz,
+                "channels": envelope.channels,
+                "file_path": envelope.file_path,
+            }
+        )
 
     def _emit_health(self) -> None:
         uptime = monotonic() - self._started_at

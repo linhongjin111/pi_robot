@@ -62,7 +62,9 @@ Mic
 - [x] 本地状态机核心与动作契约
 - [x] ASR / OpenClaw / Piper 真实桥接实现
 - [x] 状态流、动作执行和基础指标链路
-- [ ] 本地录音/VAD/GPIO 实机接线
+- [x] 本地固定时长录音入口
+- [x] 轻量 WAV 能量阈值 VAD 裁剪
+- [ ] GPIO / 舵机实机驱动接线
 
 ## Development
 
@@ -90,15 +92,38 @@ Mic
 - Compose 和容器骨架
 - ROS2 Python 包结构
 - 单会话状态机核心
+- `/assistant/capture_audio` 录音服务
+- 轻量本地 VAD 文件裁剪
 - Whisper / OpenClaw / Piper 桥接客户端
 - 白名单技能契约和 dry-run 执行器
 - 基于 ROS2 topics 的主链路节点入口与 launch 文件
 
 ## Manual Flow
 
-当前版本已经能走通“文件音频片段 -> ASR -> OpenClaw -> 动作执行 -> TTS WAV 输出”的主链路。
+当前版本已经能走通“本地录音 -> VAD 裁剪 -> ASR -> OpenClaw -> 动作执行 -> TTS WAV 输出”的主链路。
 
-在容器启动后，可以用一个手工消息触发链路：
+如果树莓派已经接好麦克风，可以直接触发一次固定时长录音：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cd /workspace/ros2_ws
+source install/setup.bash
+
+ros2 service call /assistant/capture_audio std_srvs/srv/Trigger "{}"
+```
+
+如果当前环境没有麦克风，也可以继续用文件方式手工注入到 VAD 入口：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cd /workspace/ros2_ws
+source install/setup.bash
+
+ros2 topic pub --once /assistant/audio_capture std_msgs/msg/String \
+  "{data: '{\"session_id\":\"demo-1\",\"file_path\":\"/workspace/state/demo.wav\",\"created_at_ms\":1710000000000,\"session_started_at_ms\":1710000000000,\"duration_ms\":2000,\"sample_rate_hz\":16000,\"channels\":1}'}"
+```
+
+也可以直接跳过录音/VAD，向最终音频片段入口注入：
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -111,6 +136,7 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 链路输出：
 
+- `/assistant/audio_capture`
 - `/assistant/asr_text`
 - `/assistant/dialog_reply`
 - `/assistant/action_result`
@@ -120,7 +146,8 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 说明：
 
-- `audio_io_node` 和 `wake_vad_node` 仍是待接实机音频的占位节点
+- `audio_io_node` 当前是固定录音时长模式，不是按键按下/松开模式
+- `wake_vad_node` 当前使用轻量 RMS 阈值裁剪，不含唤醒词
 - `action_executor_node` 目前仍是 dry-run，不会真的触发 GPIO
 - `tts_bridge_node` 会把合成音频写到 `logs/tts/`
 

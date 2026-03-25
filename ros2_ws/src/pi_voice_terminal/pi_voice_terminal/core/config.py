@@ -15,6 +15,16 @@ def _read_optional_text_file(path: str | None) -> str | None:
     return value or None
 
 
+def _read_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class EndpointConfig:
     whisper_base_url: str
@@ -23,6 +33,14 @@ class EndpointConfig:
     piper_base_url: str
     assistant_log_dir: str
     playback_enabled: bool
+    audio_capture_device: str
+    audio_capture_seconds: int
+    audio_sample_rate_hz: int
+    audio_channels: int
+    vad_frame_ms: int
+    vad_rms_threshold: int
+    vad_preroll_ms: int
+    vad_postroll_ms: int
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
@@ -37,4 +55,12 @@ class EndpointConfig:
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
             playback_enabled=os.environ.get("ASSISTANT_PLAYBACK_ENABLED", "true").lower()
             not in {"0", "false", "no"},
+            audio_capture_device=os.environ.get("AUDIO_CAPTURE_DEVICE", "default"),
+            audio_capture_seconds=_read_int_env("AUDIO_CAPTURE_SECONDS", 6),
+            audio_sample_rate_hz=_read_int_env("AUDIO_SAMPLE_RATE_HZ", 16000),
+            audio_channels=_read_int_env("AUDIO_CHANNELS", 1),
+            vad_frame_ms=_read_int_env("VAD_FRAME_MS", 32),
+            vad_rms_threshold=_read_int_env("VAD_RMS_THRESHOLD", 450),
+            vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
+            vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
         )
