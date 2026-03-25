@@ -11,4 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN npm install -g openclaw@latest
 
+COPY docker/openclaw_gateway/bootstrap.sh /usr/local/bin/openclaw-bootstrap.sh
+RUN chmod +x /usr/local/bin/openclaw-bootstrap.sh
+
 WORKDIR /workspace

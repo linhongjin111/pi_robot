@@ -82,9 +82,12 @@ services:
       - .env
     environment:
       OPENCLAW_HOME: /var/lib/openclaw
+      OPENCLAW_STATE_DIR: /var/lib/openclaw
       OPENCLAW_PORT: ${OPENCLAW_PORT:-18789}
       OPENCLAW_BIND: ${OPENCLAW_BIND:-loopback}
       OPENCLAW_TOKEN: ${OPENCLAW_TOKEN:-}
+      OPENCLAW_PRIMARY_MODEL: ${OPENCLAW_PRIMARY_MODEL:-deepseek/deepseek-chat}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
       - ./state/openclaw:/var/lib/openclaw
@@ -92,6 +95,7 @@ services:
       - ./logs:/logs
     command: >
       bash -lc "
+      /usr/local/bin/openclaw-bootstrap.sh
       openclaw gateway run
       --allow-unconfigured
       --port ${OPENCLAW_PORT:-18789}

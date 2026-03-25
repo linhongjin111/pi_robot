@@ -97,6 +97,7 @@ Mic
 - Whisper / OpenClaw / Piper 桥接客户端
 - 白名单技能契约，以及 `query_status` / `set_volume` 的本地执行
 - 基于 ROS2 topics 的主链路节点入口与 launch 文件
+- Compose 下 `OpenClaw Gateway + DeepSeek` 启动自举
 
 ## Manual Flow
 
@@ -151,6 +152,14 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 - `action_executor_node` 当前已支持本地 `query_status` 和 `set_volume`
 - `set_led` / `servo_wave` 仍是待接 GPIO 的占位执行
 - `tts_bridge_node` 会把合成音频写到 `logs/tts/`
+
+## Provider Config
+
+当前默认远端模型提供方按 `DeepSeek` 准备：
+
+- 宿主机 `OpenClaw` 使用 `~/.openclaw/.env` 中的 `DEEPSEEK_API_KEY`
+- Compose 里的 `openclaw_gateway` 会在启动时把 `DEEPSEEK_API_KEY` 写入 `state/openclaw/.env`
+- 默认主模型是 `deepseek/deepseek-chat`
 
 ## Reference Links
 
