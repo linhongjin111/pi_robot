@@ -1,0 +1,105 @@
+name: pi-voice-terminal
+
+services:
+  ros2_app:
+    build:
+      context: .
+      dockerfile: docker/ros2_app/Dockerfile
+    image: pi-voice-terminal/ros2_app:dev
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-20}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
+      WHISPER_BASE_URL: http://127.0.0.1:${WHISPER_PORT:-8081}
+      OPENCLAW_WS_URL: ws://127.0.0.1:${OPENCLAW_PORT:-18789}
+      OPENCLAW_TOKEN: ${OPENCLAW_TOKEN:-}
+      PIPER_BASE_URL: http://127.0.0.1:${PIPER_PORT:-5000}
+      ASSISTANT_LOG_DIR: /workspace/logs
+    devices:
+      - /dev/snd:/dev/snd
+      - /dev/gpiomem:/dev/gpiomem
+    volumes:
+      - ./ros2_ws:/workspace/ros2_ws
+      - ./logs:/workspace/logs
+      - ./state:/workspace/state
+      - ./skills:/workspace/skills:ro
+    command: >
+      bash -lc "
+      source /opt/ros/jazzy/setup.bash &&
+      cd /workspace/ros2_ws &&
+      colcon build --symlink-install &&
+      source install/setup.bash &&
+      ros2 launch pi_voice_terminal assistant.launch.py
+      "
+
+  whisper_local:
+    build:
+      context: .
+      dockerfile: docker/whisper_local/Dockerfile
+    image: pi-voice-terminal/whisper_local:dev
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      WHISPER_PORT: ${WHISPER_PORT:-8081}
+      WHISPER_MODEL: ${WHISPER_MODEL:-/models/whisper/ggml-base.bin}
+      WHISPER_THREADS: ${WHISPER_THREADS:-2}
+    volumes:
+      - ./models/whisper:/models/whisper
+      - ./logs:/logs
+    command: >
+      bash -lc "
+      /opt/whisper.cpp/build/bin/whisper-server
+      --host 127.0.0.1
+      --port ${WHISPER_PORT:-8081}
+      --model ${WHISPER_MODEL:-/models/whisper/ggml-base.bin}
+      --threads ${WHISPER_THREADS:-2}
+      "
+
+  openclaw_gateway:
+    build:
+      context: .
+      dockerfile: docker/openclaw_gateway/Dockerfile
+    image: pi-voice-terminal/openclaw_gateway:dev
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      OPENCLAW_HOME: /var/lib/openclaw
+      OPENCLAW_PORT: ${OPENCLAW_PORT:-18789}
+      OPENCLAW_BIND: ${OPENCLAW_BIND:-loopback}
+      OPENCLAW_TOKEN: ${OPENCLAW_TOKEN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - ./state/openclaw:/var/lib/openclaw
+      - ./skills:/workspace/skills
+      - ./logs:/logs
+    command: >
+      bash -lc "
+      openclaw gateway
+      --port ${OPENCLAW_PORT:-18789}
+      --bind ${OPENCLAW_BIND:-loopback}
+      "
+
+  piper_local:
+    build:
+      context: .
+      dockerfile: docker/piper_local/Dockerfile
+    image: pi-voice-terminal/piper_local:dev
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PIPER_PORT: ${PIPER_PORT:-5000}
+      PIPER_MODEL: ${PIPER_MODEL:-/models/piper/zh_CN-huayan-medium.onnx}
+    volumes:
+      - ./models/piper:/models/piper
+      - ./logs:/logs
+    command: >
+      python /srv/piper_server.py
