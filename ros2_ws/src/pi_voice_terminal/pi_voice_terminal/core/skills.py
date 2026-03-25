@@ -9,11 +9,11 @@ from time import monotonic
 from typing import Callable, Protocol
 
 try:
-    from gpiozero import LED as GpioZeroLED
+    from gpiozero import RGBLED as GpioZeroRGBLED
 except ImportError:
-    GpioZeroLED = None
+    GpioZeroRGBLED = None
 
-from .contracts import SkillAction, SkillReceipt
+from .contracts import SkillAction, SkillReceipt, normalize_led_color
 
 
 class DryRunActionExecutor:
@@ -36,22 +36,59 @@ class DryRunActionExecutor:
         )
 
 
-class LedDevice(Protocol):
-    def on(self) -> None: ...
+class RgbLedDevice(Protocol):
+    def set_color(self, color: str) -> None: ...
 
     def off(self) -> None: ...
 
     def close(self) -> None: ...
 
 
-def _build_gpiozero_led(pin: int, active_high: bool) -> LedDevice:
-    if GpioZeroLED is None:
-        raise RuntimeError("gpiozero is not installed; run `uv sync --dev` or rebuild ros2_app")
+class GpioZeroRgbLedAdapter:
+    _COLOR_VALUES = {
+        "red": (1.0, 0.0, 0.0),
+        "green": (0.0, 1.0, 0.0),
+        "blue": (0.0, 0.0, 1.0),
+    }
 
-    try:
-        return GpioZeroLED(pin, active_high=active_high)
-    except Exception as exc:
-        raise RuntimeError(f"failed to initialize LED on GPIO{pin}: {exc}") from exc
+    def __init__(
+        self,
+        red_pin: int,
+        green_pin: int,
+        blue_pin: int,
+        active_high: bool,
+    ) -> None:
+        if GpioZeroRGBLED is None:
+            raise RuntimeError("gpiozero is not installed; run `uv sync --dev` or rebuild ros2_app")
+        try:
+            self._device = GpioZeroRGBLED(
+                red=red_pin,
+                green=green_pin,
+                blue=blue_pin,
+                active_high=active_high,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"failed to initialize RGB LED on GPIO{red_pin}/GPIO{green_pin}/GPIO{blue_pin}: {exc}"
+            ) from exc
+
+    def set_color(self, color: str) -> None:
+        self._device.color = self._COLOR_VALUES[color]
+
+    def off(self) -> None:
+        self._device.off()
+
+    def close(self) -> None:
+        self._device.close()
+
+
+def _build_gpiozero_rgb_led(
+    red_pin: int,
+    green_pin: int,
+    blue_pin: int,
+    active_high: bool,
+) -> RgbLedDevice:
+    return GpioZeroRgbLedAdapter(red_pin, green_pin, blue_pin, active_high)
 
 
 class LocalActionExecutor:
@@ -61,15 +98,21 @@ class LocalActionExecutor:
         self,
         *,
         volume_control_name: str = "Master",
-        led_gpio_pin: int = 17,
+        led_red_gpio_pin: int = 17,
+        led_green_gpio_pin: int = 27,
+        led_blue_gpio_pin: int = 22,
+        led_default_color: str = "red",
         led_active_high: bool = True,
-        led_factory: Callable[[int, bool], LedDevice] | None = None,
+        led_factory: Callable[[int, int, int, bool], RgbLedDevice] | None = None,
     ) -> None:
         self._volume_control_name = volume_control_name
-        self._led_gpio_pin = led_gpio_pin
+        self._led_red_gpio_pin = led_red_gpio_pin
+        self._led_green_gpio_pin = led_green_gpio_pin
+        self._led_blue_gpio_pin = led_blue_gpio_pin
+        self._led_default_color = normalize_led_color(led_default_color) or "red"
         self._led_active_high = led_active_high
-        self._led_factory = led_factory or _build_gpiozero_led
-        self._led_device: LedDevice | None = None
+        self._led_factory = led_factory or _build_gpiozero_rgb_led
+        self._led_device: RgbLedDevice | None = None
 
     def close(self) -> None:
         led_device = self._led_device
@@ -103,7 +146,8 @@ class LocalActionExecutor:
 
         if action.name == "set_led":
             on = bool(action.arguments["on"])
-            return self._set_led(on)
+            color = normalize_led_color(action.arguments.get("color")) or self._led_default_color
+            return self._set_led(on, color)
 
         if action.name == "servo_wave":
             return "servo pending gpio wiring"
@@ -133,16 +177,27 @@ class LocalActionExecutor:
         )
         return f"volume set to {level}%"
 
-    def _set_led(self, on: bool) -> str:
+    def _set_led(self, on: bool, color: str) -> str:
         led_device = self._get_led_device()
         if on:
-            led_device.on()
-            return f"led on via GPIO{self._led_gpio_pin}"
+            led_device.set_color(color)
+            return (
+                f"rgb led {color} on via "
+                f"GPIO{self._led_red_gpio_pin}/GPIO{self._led_green_gpio_pin}/GPIO{self._led_blue_gpio_pin}"
+            )
 
         led_device.off()
-        return f"led off via GPIO{self._led_gpio_pin}"
+        return (
+            "rgb led off via "
+            f"GPIO{self._led_red_gpio_pin}/GPIO{self._led_green_gpio_pin}/GPIO{self._led_blue_gpio_pin}"
+        )
 
-    def _get_led_device(self) -> LedDevice:
+    def _get_led_device(self) -> RgbLedDevice:
         if self._led_device is None:
-            self._led_device = self._led_factory(self._led_gpio_pin, self._led_active_high)
+            self._led_device = self._led_factory(
+                self._led_red_gpio_pin,
+                self._led_green_gpio_pin,
+                self._led_blue_gpio_pin,
+                self._led_active_high,
+            )
         return self._led_device

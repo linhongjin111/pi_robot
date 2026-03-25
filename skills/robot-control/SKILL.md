@@ -25,7 +25,8 @@ Output contract:
     {
       "name": "set_led",
       "arguments": {
-        "on": true
+        "on": true,
+        "color": "green"
       }
     }
   ]
@@ -35,6 +36,7 @@ Output contract:
 Validation requirements:
 
 - `set_led.arguments.on` must be boolean
+- `set_led.arguments.color` is optional; when present it must be `red`, `green`, or `blue`
 - `servo_wave.arguments.count` must be integer between `1` and `3`
 - `set_volume.arguments.level` must be integer between `0` and `100`
 - `query_status.arguments` must be an empty object

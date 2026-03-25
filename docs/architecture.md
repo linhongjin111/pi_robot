@@ -146,7 +146,8 @@ OpenClaw 到本地执行器之间统一使用结构化动作：
     {
       "name": "set_led",
       "arguments": {
-        "on": true
+        "on": true,
+        "color": "red"
       }
     }
   ],

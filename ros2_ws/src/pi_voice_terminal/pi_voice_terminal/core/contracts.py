@@ -5,6 +5,26 @@ from typing import Any
 
 
 SUPPORTED_SKILLS = {"set_led", "servo_wave", "query_status", "set_volume"}
+LED_COLOR_ALIASES = {
+    "red": "red",
+    "r": "red",
+    "红": "red",
+    "红色": "red",
+    "green": "green",
+    "g": "green",
+    "绿": "green",
+    "绿色": "green",
+    "blue": "blue",
+    "b": "blue",
+    "蓝": "blue",
+    "蓝色": "blue",
+}
+
+
+def normalize_led_color(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return LED_COLOR_ALIASES.get(value.strip().lower())
 
 
 @dataclass(frozen=True)
@@ -20,6 +40,8 @@ class SkillAction:
             on = self.arguments.get("on")
             if not isinstance(on, bool):
                 raise ValueError("set_led requires boolean arguments.on")
+            if "color" in self.arguments and normalize_led_color(self.arguments.get("color")) is None:
+                raise ValueError("set_led optional arguments.color must be red, green, or blue")
 
         elif self.name == "servo_wave":
             count = self.arguments.get("count", 1)

@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .contracts import normalize_led_color
+
 
 def _read_optional_text_file(path: str | None) -> str | None:
     if not path:
@@ -54,7 +56,10 @@ class EndpointConfig:
     vad_preroll_ms: int
     vad_postroll_ms: int
     volume_control_name: str
-    led_gpio_pin: int
+    led_red_gpio_pin: int
+    led_green_gpio_pin: int
+    led_blue_gpio_pin: int
+    led_default_color: str
     led_active_high: bool
     wake_word_enabled: bool
     wake_word_phrase: str
@@ -69,6 +74,8 @@ class EndpointConfig:
         token = os.environ.get("OPENCLAW_TOKEN") or _read_optional_text_file(
             os.environ.get("OPENCLAW_TOKEN_FILE")
         )
+        raw_default_color = os.environ.get("ASSISTANT_LED_DEFAULT_COLOR", "red")
+        led_default_color = normalize_led_color(raw_default_color) or "red"
         return cls(
             whisper_base_url=os.environ.get("WHISPER_BASE_URL", "http://127.0.0.1:8081"),
             openclaw_ws_url=os.environ.get("OPENCLAW_WS_URL", "ws://127.0.0.1:18789"),
@@ -85,7 +92,13 @@ class EndpointConfig:
             vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
             vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
             volume_control_name=os.environ.get("ASSISTANT_VOLUME_CONTROL", "Master"),
-            led_gpio_pin=_read_int_env("ASSISTANT_LED_GPIO_PIN", 17),
+            led_red_gpio_pin=_read_int_env(
+                "ASSISTANT_LED_RED_GPIO_PIN",
+                _read_int_env("ASSISTANT_LED_GPIO_PIN", 17),
+            ),
+            led_green_gpio_pin=_read_int_env("ASSISTANT_LED_GREEN_GPIO_PIN", 27),
+            led_blue_gpio_pin=_read_int_env("ASSISTANT_LED_BLUE_GPIO_PIN", 22),
+            led_default_color=led_default_color,
             led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
             wake_word_enabled=_read_bool_env("ASSISTANT_WAKE_WORD_ENABLED", False),
             wake_word_phrase=os.environ.get("ASSISTANT_WAKE_WORD_PHRASE", "小派").strip() or "小派",

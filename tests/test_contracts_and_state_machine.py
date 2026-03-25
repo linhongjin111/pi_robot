@@ -83,3 +83,14 @@ def test_invalid_skill_arguments_raise() -> None:
         assert "boolean" in str(exc)
     else:
         raise AssertionError("Expected invalid action to raise ValueError")
+
+
+def test_invalid_led_color_arguments_raise() -> None:
+    action = SkillAction(name="set_led", arguments={"on": True, "color": "purple"})
+
+    try:
+        action.validate()
+    except ValueError as exc:
+        assert "red, green, or blue" in str(exc)
+    else:
+        raise AssertionError("Expected invalid action to raise ValueError")

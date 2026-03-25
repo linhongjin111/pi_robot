@@ -40,14 +40,16 @@ def test_local_action_executor_set_volume_uses_amixer(monkeypatch) -> None:
 
 
 def test_local_action_executor_set_led_reuses_gpio_device() -> None:
-    class FakeLed:
-        def __init__(self, pin: int, active_high: bool) -> None:
-            self.pin = pin
+    class FakeRgbLed:
+        def __init__(self, red_pin: int, green_pin: int, blue_pin: int, active_high: bool) -> None:
+            self.red_pin = red_pin
+            self.green_pin = green_pin
+            self.blue_pin = blue_pin
             self.active_high = active_high
             self.events: list[str] = []
 
-        def on(self) -> None:
-            self.events.append("on")
+        def set_color(self, color: str) -> None:
+            self.events.append(color)
 
         def off(self) -> None:
             self.events.append("off")
@@ -55,38 +57,50 @@ def test_local_action_executor_set_led_reuses_gpio_device() -> None:
         def close(self) -> None:
             self.events.append("close")
 
-    created: list[FakeLed] = []
+    created: list[FakeRgbLed] = []
 
-    def fake_led_factory(pin: int, active_high: bool) -> FakeLed:
-        led = FakeLed(pin, active_high)
+    def fake_led_factory(red_pin: int, green_pin: int, blue_pin: int, active_high: bool) -> FakeRgbLed:
+        led = FakeRgbLed(red_pin, green_pin, blue_pin, active_high)
         created.append(led)
         return led
 
     executor = LocalActionExecutor(
         volume_control_name="Master",
-        led_gpio_pin=17,
+        led_red_gpio_pin=17,
+        led_green_gpio_pin=27,
+        led_blue_gpio_pin=22,
+        led_default_color="red",
         led_active_high=True,
         led_factory=fake_led_factory,
     )
 
-    on_receipt = executor.execute(SkillAction(name="set_led", arguments={"on": True}))
+    on_receipt = executor.execute(SkillAction(name="set_led", arguments={"on": True, "color": "green"}))
+    default_receipt = executor.execute(SkillAction(name="set_led", arguments={"on": True}))
     off_receipt = executor.execute(SkillAction(name="set_led", arguments={"on": False}))
     executor.close()
 
-    assert on_receipt.message == "led on via GPIO17"
-    assert off_receipt.message == "led off via GPIO17"
+    assert on_receipt.message == "rgb led green on via GPIO17/GPIO27/GPIO22"
+    assert default_receipt.message == "rgb led red on via GPIO17/GPIO27/GPIO22"
+    assert off_receipt.message == "rgb led off via GPIO17/GPIO27/GPIO22"
     assert len(created) == 1
-    assert created[0].pin == 17
+    assert created[0].red_pin == 17
+    assert created[0].green_pin == 27
+    assert created[0].blue_pin == 22
     assert created[0].active_high is True
-    assert created[0].events == ["on", "off", "off", "close"]
+    assert created[0].events == ["green", "red", "off", "off", "close"]
 
 
 def test_local_action_executor_set_led_surfaces_gpio_init_failure() -> None:
     executor = LocalActionExecutor(
         volume_control_name="Master",
-        led_gpio_pin=17,
+        led_red_gpio_pin=17,
+        led_green_gpio_pin=27,
+        led_blue_gpio_pin=22,
+        led_default_color="red",
         led_active_high=True,
-        led_factory=lambda _pin, _active_high: (_ for _ in ()).throw(RuntimeError("gpio missing")),
+        led_factory=lambda _red, _green, _blue, _active_high: (_ for _ in ()).throw(
+            RuntimeError("gpio missing")
+        ),
     )
 
     with pytest.raises(RuntimeError, match="gpio missing"):

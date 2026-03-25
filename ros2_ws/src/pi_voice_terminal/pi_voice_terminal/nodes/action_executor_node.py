@@ -21,7 +21,10 @@ class ActionExecutorNode(Node):
         self._config = EndpointConfig.from_env()
         self._executor = LocalActionExecutor(
             volume_control_name=self._config.volume_control_name,
-            led_gpio_pin=self._config.led_gpio_pin,
+            led_red_gpio_pin=self._config.led_red_gpio_pin,
+            led_green_gpio_pin=self._config.led_green_gpio_pin,
+            led_blue_gpio_pin=self._config.led_blue_gpio_pin,
+            led_default_color=self._config.led_default_color,
             led_active_high=self._config.led_active_high,
         )
         self._action_result_publisher = self.create_publisher(String, ASSISTANT_ACTION_RESULT_TOPIC, 10)
@@ -32,7 +35,11 @@ class ActionExecutorNode(Node):
         self.get_logger().info(
             "action_executor_node started with local executor; "
             f"volume_control={self._config.volume_control_name}, "
-            f"led_gpio_pin={self._config.led_gpio_pin}, "
+            "led_rgb_pins="
+            f"{self._config.led_red_gpio_pin}/"
+            f"{self._config.led_green_gpio_pin}/"
+            f"{self._config.led_blue_gpio_pin}, "
+            f"led_default_color={self._config.led_default_color}, "
             f"led_active_high={self._config.led_active_high}"
         )
 
