@@ -1,0 +1,35 @@
+from setuptools import find_packages, setup
+
+
+package_name = "pi_voice_terminal"
+
+
+setup(
+    name=package_name,
+    version="0.1.0",
+    packages=find_packages(exclude=["tests"]),
+    data_files=[
+        ("share/ament_index/resource_index/packages", [f"resource/{package_name}"]),
+        (f"share/{package_name}", ["package.xml"]),
+        (f"share/{package_name}/launch", ["launch/assistant.launch.py"]),
+    ],
+    install_requires=["setuptools"],
+    zip_safe=True,
+    maintainer="linalk",
+    maintainer_email="3270615962@qq.com",
+    description="ROS2 control plane for the Raspberry Pi voice terminal.",
+    license="MIT",
+    tests_require=["pytest"],
+    entry_points={
+        "console_scripts": [
+            "audio_io_node = pi_voice_terminal.nodes.audio_io_node:main",
+            "wake_vad_node = pi_voice_terminal.nodes.wake_vad_node:main",
+            "session_manager_node = pi_voice_terminal.nodes.session_manager_node:main",
+            "asr_bridge_node = pi_voice_terminal.nodes.asr_bridge_node:main",
+            "openclaw_bridge_node = pi_voice_terminal.nodes.openclaw_bridge_node:main",
+            "tts_bridge_node = pi_voice_terminal.nodes.tts_bridge_node:main",
+            "action_executor_node = pi_voice_terminal.nodes.action_executor_node:main",
+            "metrics_node = pi_voice_terminal.nodes.metrics_node:main",
+        ],
+    },
+)
