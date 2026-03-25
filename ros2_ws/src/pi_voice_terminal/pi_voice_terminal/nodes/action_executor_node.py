@@ -21,6 +21,8 @@ class ActionExecutorNode(Node):
         self._config = EndpointConfig.from_env()
         self._executor = LocalActionExecutor(
             volume_control_name=self._config.volume_control_name,
+            led_gpio_pin=self._config.led_gpio_pin,
+            led_active_high=self._config.led_active_high,
         )
         self._action_result_publisher = self.create_publisher(String, ASSISTANT_ACTION_RESULT_TOPIC, 10)
         self._tts_request_publisher = self.create_publisher(String, ASSISTANT_TTS_TEXT_TOPIC, 10)
@@ -29,8 +31,13 @@ class ActionExecutorNode(Node):
         )
         self.get_logger().info(
             "action_executor_node started with local executor; "
-            f"volume_control={self._config.volume_control_name}"
+            f"volume_control={self._config.volume_control_name}, "
+            f"led_gpio_pin={self._config.led_gpio_pin}, "
+            f"led_active_high={self._config.led_active_high}"
         )
+
+    def shutdown(self) -> None:
+        self._executor.close()
 
     def _handle_dialog_reply(self, msg: String) -> None:
         dialog = DialogReplyEnvelope.from_json(msg.data)
@@ -89,5 +96,6 @@ def main(args: list[str] | None = None) -> None:
     try:
         rclpy.spin(node)
     finally:
+        node.shutdown()
         node.destroy_node()
         rclpy.shutdown()

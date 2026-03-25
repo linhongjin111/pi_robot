@@ -6,6 +6,12 @@ import resource
 import shutil
 import subprocess
 from time import monotonic
+from typing import Callable, Protocol
+
+try:
+    from gpiozero import LED as GpioZeroLED
+except ImportError:
+    GpioZeroLED = None
 
 from .contracts import SkillAction, SkillReceipt
 
@@ -30,11 +36,51 @@ class DryRunActionExecutor:
         )
 
 
+class LedDevice(Protocol):
+    def on(self) -> None: ...
+
+    def off(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+def _build_gpiozero_led(pin: int, active_high: bool) -> LedDevice:
+    if GpioZeroLED is None:
+        raise RuntimeError("gpiozero is not installed; run `uv sync --dev` or rebuild ros2_app")
+
+    try:
+        return GpioZeroLED(pin, active_high=active_high)
+    except Exception as exc:
+        raise RuntimeError(f"failed to initialize LED on GPIO{pin}: {exc}") from exc
+
+
 class LocalActionExecutor:
     """Prefer real local actions when the runtime supports them, otherwise degrade cleanly."""
 
-    def __init__(self, *, volume_control_name: str = "Master") -> None:
+    def __init__(
+        self,
+        *,
+        volume_control_name: str = "Master",
+        led_gpio_pin: int = 17,
+        led_active_high: bool = True,
+        led_factory: Callable[[int, bool], LedDevice] | None = None,
+    ) -> None:
         self._volume_control_name = volume_control_name
+        self._led_gpio_pin = led_gpio_pin
+        self._led_active_high = led_active_high
+        self._led_factory = led_factory or _build_gpiozero_led
+        self._led_device: LedDevice | None = None
+
+    def close(self) -> None:
+        led_device = self._led_device
+        self._led_device = None
+        if led_device is None:
+            return
+
+        try:
+            led_device.off()
+        finally:
+            led_device.close()
 
     def execute(self, action: SkillAction) -> SkillReceipt:
         action.validate()
@@ -56,7 +102,8 @@ class LocalActionExecutor:
             return self._set_volume(level)
 
         if action.name == "set_led":
-            return "led pending gpio wiring"
+            on = bool(action.arguments["on"])
+            return self._set_led(on)
 
         if action.name == "servo_wave":
             return "servo pending gpio wiring"
@@ -85,3 +132,17 @@ class LocalActionExecutor:
             timeout=5,
         )
         return f"volume set to {level}%"
+
+    def _set_led(self, on: bool) -> str:
+        led_device = self._get_led_device()
+        if on:
+            led_device.on()
+            return f"led on via GPIO{self._led_gpio_pin}"
+
+        led_device.off()
+        return f"led off via GPIO{self._led_gpio_pin}"
+
+    def _get_led_device(self) -> LedDevice:
+        if self._led_device is None:
+            self._led_device = self._led_factory(self._led_gpio_pin, self._led_active_high)
+        return self._led_device

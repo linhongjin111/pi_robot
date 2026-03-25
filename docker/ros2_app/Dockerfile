@@ -10,13 +10,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     libasound2-dev \
     portaudio19-dev \
+    python3-gpiozero \
     python3-colcon-common-extensions \
     python3-pip \
+    python3-rpi.gpio \
     python3-rosdep \
     python3-vcstool \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m pip install --no-cache-dir \
+    gpiozero \
     httpx \
     websockets
 

@@ -25,6 +25,18 @@ def _read_int_env(name: str, default: int) -> int:
         return default
 
 
+def _read_bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 @dataclass(frozen=True)
 class EndpointConfig:
     whisper_base_url: str
@@ -42,6 +54,8 @@ class EndpointConfig:
     vad_preroll_ms: int
     vad_postroll_ms: int
     volume_control_name: str
+    led_gpio_pin: int
+    led_active_high: bool
     wake_word_enabled: bool
     wake_word_phrase: str
     wake_word_min_chars: int
@@ -61,8 +75,7 @@ class EndpointConfig:
             openclaw_token=token,
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
-            playback_enabled=os.environ.get("ASSISTANT_PLAYBACK_ENABLED", "true").lower()
-            not in {"0", "false", "no"},
+            playback_enabled=_read_bool_env("ASSISTANT_PLAYBACK_ENABLED", True),
             audio_capture_device=os.environ.get("AUDIO_CAPTURE_DEVICE", "default"),
             audio_capture_seconds=_read_int_env("AUDIO_CAPTURE_SECONDS", 6),
             audio_sample_rate_hz=_read_int_env("AUDIO_SAMPLE_RATE_HZ", 16000),
@@ -72,8 +85,9 @@ class EndpointConfig:
             vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
             vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
             volume_control_name=os.environ.get("ASSISTANT_VOLUME_CONTROL", "Master"),
-            wake_word_enabled=os.environ.get("ASSISTANT_WAKE_WORD_ENABLED", "false").lower()
-            in {"1", "true", "yes", "on"},
+            led_gpio_pin=_read_int_env("ASSISTANT_LED_GPIO_PIN", 17),
+            led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
+            wake_word_enabled=_read_bool_env("ASSISTANT_WAKE_WORD_ENABLED", False),
             wake_word_phrase=os.environ.get("ASSISTANT_WAKE_WORD_PHRASE", "小派").strip() or "小派",
             wake_word_min_chars=_read_int_env("ASSISTANT_WAKE_WORD_MIN_CHARS", 1),
             wake_word_window_seconds=_read_int_env("ASSISTANT_WAKE_WORD_WINDOW_SECONDS", 3),

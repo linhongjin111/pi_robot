@@ -66,7 +66,8 @@ Mic
 - [x] 轻量 WAV 能量阈值 VAD 裁剪
 - [x] 常驻唤醒词监听
 - [x] 唤醒后持续监听直到说话结束
-- [ ] GPIO / 舵机实机驱动接线
+- [x] GPIO LED 本地执行
+- [ ] 舵机实机驱动接线
 
 ## Development
 
@@ -99,7 +100,7 @@ Mic
 - 常驻唤醒词监听与唤醒词后文本直达对话链路
 - 唤醒后会话式持续监听，结束点后再送 ASR/OpenClaw/TTS
 - Whisper / OpenClaw / Piper 桥接客户端
-- 白名单技能契约，以及 `query_status` / `set_volume` 的本地执行
+- 白名单技能契约，以及 `query_status` / `set_volume` / `set_led` 的本地执行
 - 基于 ROS2 topics 的主链路节点入口与 launch 文件
 - Compose 下 `OpenClaw Gateway + DeepSeek` 启动自举
 
@@ -167,10 +168,40 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 - `audio_io_node` 当前是固定录音时长模式，不是按键按下/松开模式
 - `wake_vad_node` 当前使用轻量 RMS 阈值裁剪，不含唤醒词
 - `wake_word_node` 当前是“轻量 VAD + Whisper 文本匹配 + 后续整句采集”方案，不是专用唤醒词模型
-- `action_executor_node` 当前已支持本地 `query_status` 和 `set_volume`
-- `set_led` / `servo_wave` 仍是待接 GPIO 的占位执行
+- `action_executor_node` 当前已支持本地 `query_status` / `set_volume` / `set_led`
+- `set_led` 默认使用 `gpiozero.LED` 控制 `GPIO17`，可通过 `ASSISTANT_LED_GPIO_PIN` 覆盖
+- `servo_wave` 仍是待接 GPIO 的占位执行
 - `tts_bridge_node` 会把合成音频写到 `logs/tts/`
 - 当前更适合先说唤醒词，再说指令；后续仍可升级到专用 wake word engine
+
+## GPIO LED Test
+
+当前 `set_led` 技能已经接到了树莓派 GPIO。
+
+参考 `/home/linalk/学科实践四/实验一/led.py` 的接法，默认按下面连接：
+
+- LED 模块信号脚 -> `GPIO17`
+- LED 模块 `GND` -> 树莓派 `GND`
+
+如果你的模块是别的脚位，可以修改：
+
+```bash
+ASSISTANT_LED_GPIO_PIN=17
+ASSISTANT_LED_ACTIVE_HIGH=true
+```
+
+在 `ros2_app` 跑起来后，可以直接注入一个动作测试开灯：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cd /workspace/ros2_ws
+source install/setup.bash
+
+ros2 topic pub --once /assistant/dialog_reply std_msgs/msg/String \
+  "{data: '{\"session_id\":\"led-demo\",\"reply_text\":\"测试开灯\",\"created_at_ms\":1710000000000,\"session_started_at_ms\":1710000000000,\"latency_ms\":10,\"actions\":[{\"name\":\"set_led\",\"arguments\":{\"on\":true}}]}'}"
+```
+
+关灯时把 `true` 改成 `false` 即可。
 
 ## Provider Config
 

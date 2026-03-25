@@ -13,7 +13,7 @@ setup(
         (f"share/{package_name}", ["package.xml"]),
         (f"share/{package_name}/launch", ["launch/assistant.launch.py"]),
     ],
-    install_requires=["setuptools", "httpx", "websockets"],
+    install_requires=["setuptools", "gpiozero", "httpx", "websockets"],
     zip_safe=True,
     maintainer="linalk",
     maintainer_email="3270615962@qq.com",
