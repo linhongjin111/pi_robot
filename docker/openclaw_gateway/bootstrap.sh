@@ -6,26 +6,33 @@ STATE_DIR="${OPENCLAW_STATE_DIR:-${OPENCLAW_HOME:-/var/lib/openclaw}}"
 mkdir -p "${STATE_DIR}"
 
 if [[ -n "${DEEPSEEK_API_KEY:-}" ]]; then
-  python3 - "${STATE_DIR}/.env" <<'PY'
-import os
-import sys
-from pathlib import Path
+  node - "${STATE_DIR}/.env" <<'JS'
+const fs = require("node:fs");
+const path = process.argv[2];
+const entries = new Map();
 
-path = Path(sys.argv[1])
-entries: dict[str, str] = {}
+if (fs.existsSync(path)) {
+  const content = fs.readFileSync(path, "utf8");
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.includes("=")) {
+      continue;
+    }
+    const idx = line.indexOf("=");
+    const key = line.slice(0, idx).trim();
+    const value = line.slice(idx + 1);
+    entries.set(key, value);
+  }
+}
 
-if path.exists():
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        entries[key.strip()] = value
+entries.set("DEEPSEEK_API_KEY", process.env.DEEPSEEK_API_KEY);
+const rendered = Array.from(entries.entries())
+  .sort(([lhs], [rhs]) => lhs.localeCompare(rhs))
+  .map(([key, value]) => `${key}=${value}`)
+  .join("\n");
 
-entries["DEEPSEEK_API_KEY"] = os.environ["DEEPSEEK_API_KEY"]
-content = "".join(f"{key}={value}\n" for key, value in sorted(entries.items()))
-path.write_text(content, encoding="utf-8")
-path.chmod(0o600)
-PY
+fs.writeFileSync(path, `${rendered}\n`, { encoding: "utf8", mode: 0o600 });
+fs.chmodSync(path, 0o600);
+JS
 fi
 
 if [[ -n "${OPENCLAW_PRIMARY_MODEL:-}" ]]; then

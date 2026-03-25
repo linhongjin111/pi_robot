@@ -18,7 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-vcstool \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python3 -m pip install --no-cache-dir \
+RUN python3 -m pip install --no-cache-dir --break-system-packages \
+    cryptography \
     gpiozero \
     httpx \
     websockets

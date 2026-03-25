@@ -17,6 +17,7 @@ services:
       OPENCLAW_WS_URL: ws://127.0.0.1:${OPENCLAW_PORT:-18789}
       OPENCLAW_TOKEN: ${OPENCLAW_TOKEN:-}
       OPENCLAW_TOKEN_FILE: ${OPENCLAW_TOKEN_FILE:-}
+      OPENCLAW_CLIENT_STATE_DIR: ${OPENCLAW_CLIENT_STATE_DIR:-/workspace/state/openclaw-client}
       PIPER_BASE_URL: http://127.0.0.1:${PIPER_PORT:-5000}
       ASSISTANT_LOG_DIR: ${ASSISTANT_LOG_DIR:-/workspace/logs}
       ASSISTANT_PLAYBACK_ENABLED: ${ASSISTANT_PLAYBACK_ENABLED:-true}
@@ -89,6 +90,7 @@ services:
       "
 
   openclaw_gateway:
+    profiles: ["openclaw-container"]
     build:
       context: .
       dockerfile: docker/openclaw_gateway/Dockerfile

@@ -51,6 +51,7 @@ class EndpointConfig:
     whisper_base_url: str
     openclaw_ws_url: str
     openclaw_token: str | None
+    openclaw_client_state_dir: str
     piper_base_url: str
     assistant_log_dir: str
     playback_enabled: bool
@@ -92,6 +93,10 @@ class EndpointConfig:
             whisper_base_url=os.environ.get("WHISPER_BASE_URL", "http://127.0.0.1:8081"),
             openclaw_ws_url=os.environ.get("OPENCLAW_WS_URL", "ws://127.0.0.1:18789"),
             openclaw_token=token,
+            openclaw_client_state_dir=os.environ.get(
+                "OPENCLAW_CLIENT_STATE_DIR",
+                "/tmp/pi-voice-terminal/openclaw-client",
+            ),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
             playback_enabled=_read_bool_env("ASSISTANT_PLAYBACK_ENABLED", True),

@@ -4,7 +4,7 @@ import json
 import platform
 from dataclasses import dataclass, field
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 from uuid import uuid4
 
@@ -12,6 +12,14 @@ import httpx
 from websockets.sync.client import connect as ws_connect
 
 from .contracts import SkillAction
+from .device_auth import (
+    build_device_auth_payload_v3,
+    load_device_auth_token,
+    load_or_create_device_identity,
+    public_key_raw_base64url_from_pem,
+    sign_device_payload,
+    store_device_auth_token,
+)
 
 
 class OpenClawGatewayError(RuntimeError):
@@ -129,6 +137,120 @@ def extract_text_from_response_payload(payload: dict[str, Any] | None) -> str:
     return ""
 
 
+def _session_key_matches(payload_session_key: str, expected_session_key: str) -> bool:
+    candidate = payload_session_key.strip()
+    expected = expected_session_key.strip()
+    if not candidate or not expected:
+        return False
+    return candidate == expected or candidate.endswith(f":{expected}")
+
+
+def _merge_reply_text(current: str, incoming: str) -> str:
+    next_text = incoming.strip()
+    if not next_text:
+        return current
+    if not current:
+        return next_text
+    if next_text == current or next_text in current:
+        return current
+    if current in next_text or next_text.startswith(current):
+        return next_text
+    if current.endswith(next_text):
+        return current
+    max_overlap = min(len(current), len(next_text))
+    for overlap in range(max_overlap, 0, -1):
+        if current.endswith(next_text[:overlap]):
+            return f"{current}{next_text[overlap:]}"
+    return f"{current}{next_text}"
+
+
+def extract_text_from_agent_stream_payload(payload: dict[str, Any] | None) -> str:
+    if not isinstance(payload, dict):
+        return ""
+
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    text = data.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+
+    message = data.get("message") if isinstance(data.get("message"), dict) else None
+    if message:
+        extracted = extract_text_from_openclaw_message(message)
+        if extracted:
+            return extracted
+
+    direct_message = payload.get("message") if isinstance(payload.get("message"), dict) else None
+    if direct_message:
+        extracted = extract_text_from_openclaw_message(direct_message)
+        if extracted:
+            return extracted
+
+    return extract_text_from_response_payload(payload)
+
+
+def extract_structured_reply_from_text(text: str) -> tuple[str, list[SkillAction]] | None:
+    candidate = text.strip()
+    if not candidate:
+        return None
+
+    decoder = json.JSONDecoder()
+    parsed_payload: dict[str, Any] | None = None
+    for index, char in enumerate(candidate):
+        if char != "{":
+            continue
+        try:
+            decoded, _ = decoder.raw_decode(candidate[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(decoded, dict):
+            parsed_payload = decoded
+            break
+
+    if parsed_payload is None:
+        return None
+
+    reply_text = parsed_payload.get("reply_text")
+    actions_payload = parsed_payload.get("actions")
+    if not isinstance(reply_text, str):
+        reply_text = ""
+    if not isinstance(actions_payload, list):
+        actions_payload = []
+
+    actions: list[SkillAction] = []
+    for item in actions_payload:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        arguments = item.get("arguments")
+        if not isinstance(name, str):
+            continue
+        if not isinstance(arguments, dict):
+            arguments = {}
+        action = SkillAction(name=name.strip(), arguments=arguments)
+        try:
+            action.validate()
+        except ValueError:
+            continue
+        actions.append(action)
+
+    if not reply_text.strip() and not actions:
+        return None
+    return reply_text.strip(), actions
+
+
+def merge_actions(*action_groups: list[SkillAction]) -> list[SkillAction]:
+    merged: list[SkillAction] = []
+    seen: set[str] = set()
+    for group in action_groups:
+        for action in group:
+            key = f"{action.name}:{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
+            if key in seen:
+                continue
+            merged.append(action)
+            seen.add(key)
+    return merged
+
+
 class WhisperHttpClient:
     def __init__(self, base_url: str, timeout_s: float = 60.0) -> None:
         self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_s)
@@ -194,13 +316,18 @@ class OpenClawGatewayClient:
         url: str,
         *,
         token: str | None = None,
+        state_dir: str | None = None,
         timeout_s: float = 45.0,
         client_version: str = "0.1.0",
     ) -> None:
         self._url = url
         self._token = token
+        self._state_dir = str(
+            Path(state_dir or "~/.local/state/pi-voice-terminal/openclaw-client").expanduser()
+        )
         self._timeout_s = timeout_s
         self._client_version = client_version
+        self._device_identity = load_or_create_device_identity(self._state_dir)
 
     def send_chat(
         self,
@@ -212,18 +339,46 @@ class OpenClawGatewayClient:
     ) -> OpenClawChatResult:
         chat_request_id = uuid4().hex
         connect_request_id: str | None = None
-        run_id = idempotency_key or uuid4().hex
+        requested_run_id = idempotency_key or uuid4().hex
+        observed_run_id = requested_run_id
         final_response: dict[str, Any] | None = None
         final_chat_event: dict[str, Any] | None = None
+        latest_chat_event: dict[str, Any] | None = None
         tool_events: list[dict[str, Any]] = []
+        latest_reply_text = ""
+        last_activity_at: float | None = None
+        idle_after_content_s = 2.0
 
-        with ws_connect(self._url, open_timeout=self._timeout_s, close_timeout=1.0, max_size=10 * 1024 * 1024) as ws:
+        with ws_connect(
+            self._url,
+            open_timeout=self._timeout_s,
+            close_timeout=1.0,
+            max_size=10 * 1024 * 1024,
+        ) as ws:
             deadline = monotonic() + (timeout_ms / 1000)
             connect_sent = False
 
             while monotonic() < deadline:
+                has_partial_content = bool(latest_reply_text or tool_events or final_chat_event)
+                if (
+                    has_partial_content
+                    and last_activity_at
+                    and monotonic() - last_activity_at >= idle_after_content_s
+                ):
+                    break
+
                 remaining = max(0.1, deadline - monotonic())
-                raw_frame = ws.recv(timeout=remaining)
+                receive_timeout = (
+                    min(remaining, idle_after_content_s)
+                    if has_partial_content and last_activity_at
+                    else remaining
+                )
+                try:
+                    raw_frame = ws.recv(timeout=receive_timeout)
+                except TimeoutError:
+                    if has_partial_content and last_activity_at:
+                        break
+                    raise
                 frame = json.loads(raw_frame if isinstance(raw_frame, str) else raw_frame.decode("utf-8"))
 
                 frame_type = frame.get("type")
@@ -232,6 +387,9 @@ class OpenClawGatewayClient:
                     payload = frame.get("payload") if isinstance(frame.get("payload"), dict) else {}
 
                     if event_name == "connect.challenge" and not connect_sent:
+                        nonce = payload.get("nonce")
+                        if not isinstance(nonce, str) or not nonce.strip():
+                            raise OpenClawGatewayError("gateway connect challenge missing nonce")
                         connect_request_id = uuid4().hex
                         ws.send(
                             json.dumps(
@@ -239,26 +397,52 @@ class OpenClawGatewayClient:
                                     "type": "req",
                                     "id": connect_request_id,
                                     "method": "connect",
-                                    "params": self._build_connect_params(),
+                                    "params": self._build_connect_params(nonce=nonce.strip()),
                                 }
                             )
                         )
                         connect_sent = True
                         continue
 
-                    if payload.get("runId") != run_id:
-                        continue
-
                     if event_name == "chat":
-                        state = payload.get("state")
+                        state = str(payload.get("state", "")).lower()
                         if state == "error":
                             raise OpenClawGatewayError(
                                 str(payload.get("errorMessage", "OpenClaw chat failed"))
                             )
-                        if state == "final":
-                            final_chat_event = payload
+                        payload_session_key = str(payload.get("sessionKey", "")).strip()
+                        if _session_key_matches(payload_session_key, session_key):
+                            payload_run_id = payload.get("runId")
+                            if isinstance(payload_run_id, str) and payload_run_id.strip():
+                                observed_run_id = payload_run_id.strip()
+                            reply_text = extract_text_from_response_payload(payload)
+                            if reply_text:
+                                latest_reply_text = _merge_reply_text(latest_reply_text, reply_text)
+                                latest_chat_event = payload
+                                last_activity_at = monotonic()
+                            if state == "final":
+                                final_chat_event = payload
+                                if tool_events and last_activity_at is None:
+                                    last_activity_at = monotonic()
                     elif event_name == "agent" and payload.get("stream") == "tool":
-                        tool_events.append(payload)
+                        payload_session_key = str(payload.get("sessionKey", "")).strip()
+                        if _session_key_matches(payload_session_key, session_key):
+                            tool_events.append(payload)
+                            payload_run_id = payload.get("runId")
+                            if isinstance(payload_run_id, str) and payload_run_id.strip():
+                                observed_run_id = payload_run_id.strip()
+                            last_activity_at = monotonic()
+                    elif event_name == "agent" and payload.get("stream") == "assistant":
+                        payload_session_key = str(payload.get("sessionKey", "")).strip()
+                        if _session_key_matches(payload_session_key, session_key):
+                            payload_run_id = payload.get("runId")
+                            if isinstance(payload_run_id, str) and payload_run_id.strip():
+                                observed_run_id = payload_run_id.strip()
+                            text = extract_text_from_agent_stream_payload(payload)
+                            if text:
+                                latest_reply_text = _merge_reply_text(latest_reply_text, text)
+                                last_activity_at = monotonic()
+                                latest_chat_event = payload
 
                 elif frame_type == "res":
                     response_id = frame.get("id")
@@ -272,6 +456,16 @@ class OpenClawGatewayClient:
                     payload = frame.get("payload") if isinstance(frame.get("payload"), dict) else {}
 
                     if response_id == connect_request_id:
+                        auth = payload.get("auth") if isinstance(payload.get("auth"), dict) else {}
+                        device_token = auth.get("deviceToken")
+                        if isinstance(device_token, str) and device_token.strip():
+                            store_device_auth_token(
+                                state_dir=self._state_dir,
+                                device_id=self._device_identity.device_id,
+                                role="operator",
+                                token=device_token.strip(),
+                                scopes=["operator.admin"],
+                            )
                         ws.send(
                             json.dumps(
                                 {
@@ -281,7 +475,7 @@ class OpenClawGatewayClient:
                                     "params": {
                                         "sessionKey": session_key,
                                         "message": message,
-                                        "idempotencyKey": run_id,
+                                        "idempotencyKey": requested_run_id,
                                         "timeoutMs": timeout_ms,
                                     },
                                 }
@@ -290,50 +484,107 @@ class OpenClawGatewayClient:
                         continue
 
                     if response_id == chat_request_id:
+                        payload_run_id = payload.get("runId")
+                        if isinstance(payload_run_id, str) and payload_run_id.strip():
+                            observed_run_id = payload_run_id.strip()
                         status = str(payload.get("status", "")).lower()
                         if status in {"accepted", "started", "queued", "in_flight"}:
+                            final_response = payload
+                            last_activity_at = monotonic()
                             continue
                         if status in {"error", "failed"}:
                             raise OpenClawGatewayError(str(payload.get("summary", "OpenClaw chat failed")))
                         final_response = payload
+                        reply_text = extract_text_from_response_payload(payload)
+                        if reply_text:
+                            latest_reply_text = _merge_reply_text(latest_reply_text, reply_text)
+                            last_activity_at = monotonic()
 
-                if final_response is not None and final_chat_event is not None:
-                    break
+                if final_chat_event is not None and (latest_reply_text or tool_events):
+                    if last_activity_at is None:
+                        last_activity_at = monotonic()
 
-        if final_response is None and final_chat_event is None:
+        if final_response is None and final_chat_event is None and not latest_reply_text and not tool_events:
             raise TimeoutError(f"Timed out waiting for OpenClaw response for session {session_key}")
 
         reply_text = extract_text_from_openclaw_message(
             final_chat_event.get("message") if final_chat_event else None
         )
         if not reply_text:
-            reply_text = extract_text_from_response_payload(final_response)
+            reply_text = latest_reply_text or extract_text_from_response_payload(final_response)
 
         actions = extract_actions_from_tool_events(tool_events)
+        structured_reply = extract_structured_reply_from_text(reply_text)
+        if structured_reply is not None:
+            structured_reply_text, structured_actions = structured_reply
+            reply_text = structured_reply_text or reply_text
+            actions = merge_actions(actions, structured_actions)
         return OpenClawChatResult(
-            run_id=run_id,
+            run_id=observed_run_id,
             session_key=session_key,
             reply_text=reply_text,
             actions=actions,
             final_response=final_response or {},
-            final_chat_event=final_chat_event or {},
+            final_chat_event=final_chat_event or latest_chat_event or {},
             tool_events=tool_events,
         )
 
-    def _build_connect_params(self) -> dict[str, Any]:
-        auth: dict[str, str] | None = {"token": self._token} if self._token else None
+    def _build_connect_params(self, *, nonce: str) -> dict[str, Any]:
+        role = "operator"
+        scopes = ["operator.admin"]
+        client_id = "gateway-client"
+        client_mode = "backend"
+        platform_name = platform.system().lower()
+        cached_device_token = None if self._token else load_device_auth_token(
+            state_dir=self._state_dir,
+            device_id=self._device_identity.device_id,
+            role=role,
+        )
+        auth_token = self._token or cached_device_token
+        auth: dict[str, str] | None = None
+        if auth_token:
+            auth = {"token": auth_token}
+            if cached_device_token and not self._token:
+                auth["deviceToken"] = cached_device_token
+
+        signed_at_ms = int(time() * 1000)
+        signature_payload = build_device_auth_payload_v3(
+            device_id=self._device_identity.device_id,
+            client_id=client_id,
+            client_mode=client_mode,
+            role=role,
+            scopes=scopes,
+            signed_at_ms=signed_at_ms,
+            token=auth_token,
+            nonce=nonce,
+            platform=platform_name,
+            device_family="raspberry-pi",
+        )
         return {
             "minProtocol": 3,
             "maxProtocol": 3,
             "client": {
-                "id": "gateway-client",
+                "id": client_id,
                 "displayName": "pi-voice-terminal",
                 "version": self._client_version,
-                "platform": platform.system().lower(),
-                "mode": "backend",
+                "platform": platform_name,
+                "deviceFamily": "raspberry-pi",
+                "mode": client_mode,
             },
             "caps": ["tool-events"],
-            "role": "operator",
-            "scopes": ["operator.admin"],
+            "role": role,
+            "scopes": scopes,
+            "device": {
+                "id": self._device_identity.device_id,
+                "publicKey": public_key_raw_base64url_from_pem(
+                    self._device_identity.public_key_pem
+                ),
+                "signature": sign_device_payload(
+                    self._device_identity.private_key_pem,
+                    signature_payload,
+                ),
+                "signedAt": signed_at_ms,
+                "nonce": nonce,
+            },
             **({"auth": auth} if auth else {}),
         }

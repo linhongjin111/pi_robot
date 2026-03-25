@@ -10,6 +10,9 @@ Rules:
 - Use local actions only when the user intent maps to a supported device skill.
 - Never output shell commands, GPIO primitives, or arbitrary code for device control.
 - When no local skill fits, answer conversationally without inventing an action.
+- When a local skill does fit, respond with exactly one JSON object matching the output contract.
+- Do not add Markdown fences, explanations, preambles, or commentary around that JSON object.
+- Do not describe the contract itself and do not mention `SKILL.md` or “I need to output JSON”.
 - Keep action names within the supported whitelist:
   - `set_led`
   - `servo_wave`
@@ -42,3 +45,10 @@ Validation requirements:
 - `query_status.arguments` must be an empty object
 
 If parameters are missing, ask a short clarification question instead of fabricating values.
+
+Common mappings:
+
+- “打开绿灯” -> `set_led` with `{ "on": true, "color": "green" }`
+- “关闭灯” -> `set_led` with `{ "on": false }`
+- “音量调到 30” -> `set_volume` with `{ "level": 30 }`
+- “现在状态怎么样” -> `query_status` with `{}`

@@ -18,6 +18,7 @@ class OpenClawBridgeNode(Node):
         self._client = OpenClawGatewayClient(
             self._config.openclaw_ws_url,
             token=self._config.openclaw_token,
+            state_dir=self._config.openclaw_client_state_dir,
         )
         self._publisher = self.create_publisher(String, ASSISTANT_DIALOG_REPLY_TOPIC, 10)
         self._subscription = self.create_subscription(

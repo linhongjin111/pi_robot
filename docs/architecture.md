@@ -30,7 +30,7 @@ Mic
 
 ## Container Layout
 
-第一版保持 4 个容器，避免在 Pi 4 上拆得过碎：
+第一版逻辑上保持 4 个运行单元，避免在 Pi 4 上拆得过碎：
 
 ```text
 docker compose
@@ -39,6 +39,14 @@ docker compose
 ├─ openclaw_gateway
 └─ piper_local
 ```
+
+当前这台树莓派已经安装并启用了宿主机 `openclaw gateway` 服务，因此默认运行建议是：
+
+- 直接复用宿主机 `127.0.0.1:18789`
+- `compose.yaml` 中的 `openclaw_gateway` 仅保留为可选 profile
+- 需要容器化网关时，再使用 `docker compose --profile openclaw-container up -d openclaw_gateway`
+
+这样可以避免宿主机服务和容器同时抢占 `18789`
 
 约束：
 
@@ -165,6 +173,11 @@ OpenClaw 到本地执行器之间统一使用结构化动作：
   "message": "led on"
 }
 ```
+
+对于当前实现，`openclaw_bridge_node` 会同时兼容两种网关返回形态：
+
+- OpenClaw assistant 流式文本直接给出 `reply_text`
+- assistant 文本中包含 JSON 合约时，桥接层解析出 `reply_text + actions`
 
 ## Fault Tolerance
 
