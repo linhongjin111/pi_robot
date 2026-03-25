@@ -48,6 +48,7 @@ class EndpointConfig:
     wake_word_window_seconds: int
     wake_word_cooldown_ms: int
     wake_word_trailing_silence_ms: int
+    wake_word_followup_timeout_seconds: int
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
@@ -79,5 +80,8 @@ class EndpointConfig:
             wake_word_cooldown_ms=_read_int_env("ASSISTANT_WAKE_WORD_COOLDOWN_MS", 2000),
             wake_word_trailing_silence_ms=_read_int_env(
                 "ASSISTANT_WAKE_WORD_TRAILING_SILENCE_MS", 320
+            ),
+            wake_word_followup_timeout_seconds=_read_int_env(
+                "ASSISTANT_WAKE_WORD_FOLLOWUP_TIMEOUT_SECONDS", 8
             ),
         )

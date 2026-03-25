@@ -1,14 +1,34 @@
 import math
 
 from pi_voice_terminal.core.audio import VoiceWindow, collect_voiced_segments
-from pi_voice_terminal.core.state_machine import AssistantState, SessionEvent, SessionEventType, SessionStateMachine
-from pi_voice_terminal.core.wake_word import strip_wake_phrase
+from pi_voice_terminal.core.state_machine import (
+    AssistantState,
+    SessionEvent,
+    SessionEventType,
+    SessionStateMachine,
+)
+from pi_voice_terminal.core.wake_word import classify_wake_text, strip_wake_phrase
 
 
 def test_strip_wake_phrase_returns_remaining_command() -> None:
     assert strip_wake_phrase("小派，打开客厅灯", "小派") == "打开客厅灯"
     assert strip_wake_phrase("小派 打开风扇", "小派") == "打开风扇"
     assert strip_wake_phrase("打开客厅灯", "小派") == ""
+
+
+def test_classify_wake_text_distinguishes_followup_and_inline_command() -> None:
+    wake_only = classify_wake_text("小派", "小派", min_command_chars=1)
+    assert wake_only.detected is True
+    assert wake_only.command_text == ""
+    assert wake_only.needs_followup_audio is True
+
+    inline_command = classify_wake_text("小派，打开客厅灯", "小派", min_command_chars=1)
+    assert inline_command.detected is True
+    assert inline_command.command_text == "打开客厅灯"
+    assert inline_command.needs_followup_audio is False
+
+    miss = classify_wake_text("打开客厅灯", "小派", min_command_chars=1)
+    assert miss.detected is False
 
 
 def test_collect_voiced_segments_builds_one_segment_from_voice_burst() -> None:

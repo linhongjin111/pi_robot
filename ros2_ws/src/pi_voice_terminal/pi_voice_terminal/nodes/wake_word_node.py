@@ -1,25 +1,22 @@
 from __future__ import annotations
 
 import subprocess
+from collections import deque
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
+from typing import BinaryIO
 from uuid import uuid4
 
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
-from ..core.audio import (
-    build_arecord_stream_command,
-    collect_voiced_segments,
-    iter_voice_windows,
-    write_pcm_wav,
-)
+from ..core.audio import build_arecord_stream_command, pcm_rms, write_pcm_wav
 from ..core.clients import WhisperHttpClient
 from ..core.config import EndpointConfig
 from ..core.envelopes import AsrTextEnvelope, now_ms
 from ..core.topics import ASSISTANT_ASR_TEXT_TOPIC, ASSISTANT_WAKE_EVENT_TOPIC
-from ..core.wake_word import strip_wake_phrase
+from ..core.wake_word import WakeWordMatch, classify_wake_text
 
 
 class WakeWordNode(Node):
@@ -34,13 +31,18 @@ class WakeWordNode(Node):
         self._stop_event = Event()
         self._worker: Thread | None = None
         self._last_wake_at = 0.0
+        self._window_bytes = self._compute_window_bytes()
+        self._preroll_windows = max(0, self._config.vad_preroll_ms // self._config.vad_frame_ms)
+        self._trailing_silence_windows = max(
+            1, self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms
+        )
 
         if self._config.wake_word_enabled:
             self._worker = Thread(target=self._run_loop, name="wake-word-listener", daemon=True)
             self._worker.start()
             self.get_logger().info(
                 f"wake_word_node enabled phrase={self._config.wake_word_phrase!r} "
-                f"window={self._config.wake_word_window_seconds}s"
+                f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s"
             )
         else:
             self.get_logger().info("wake_word_node disabled by ASSISTANT_WAKE_WORD_ENABLED=false")
@@ -50,6 +52,12 @@ class WakeWordNode(Node):
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=2.0)
         return super().destroy_node()
+
+    def _compute_window_bytes(self) -> int:
+        samples_per_window = max(
+            1, int(self._config.audio_sample_rate_hz * self._config.vad_frame_ms / 1000)
+        )
+        return samples_per_window * self._config.audio_channels * 2
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -65,13 +73,6 @@ class WakeWordNode(Node):
             sample_rate_hz=self._config.audio_sample_rate_hz,
             channels=self._config.audio_channels,
         )
-        frame_bytes = (
-            self._config.audio_sample_rate_hz
-            * self._config.audio_channels
-            * 2
-            * self._config.wake_word_window_seconds
-        )
-
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -82,10 +83,10 @@ class WakeWordNode(Node):
                 raise RuntimeError("wake word stream stdout unavailable")
 
             while not self._stop_event.is_set():
-                chunk = process.stdout.read(frame_bytes)
-                if len(chunk) < frame_bytes:
-                    raise RuntimeError("audio stream ended unexpectedly")
-                self._process_pcm_window(chunk)
+                segment = self._read_next_voice_segment(process.stdout)
+                if not segment:
+                    continue
+                self._handle_wake_candidate(process.stdout, segment)
         finally:
             process.terminate()
             try:
@@ -93,36 +94,190 @@ class WakeWordNode(Node):
             except subprocess.TimeoutExpired:
                 process.kill()
 
-    def _process_pcm_window(self, pcm_stream: bytes) -> None:
-        windows = iter_voice_windows(
-            pcm_stream,
-            sample_rate_hz=self._config.audio_sample_rate_hz,
-            channels=self._config.audio_channels,
-            frame_ms=self._config.vad_frame_ms,
-        )
-        segments = collect_voiced_segments(
-            windows,
-            rms_threshold=self._config.vad_rms_threshold,
-            preroll_windows=max(0, self._config.vad_preroll_ms // self._config.vad_frame_ms),
-            trailing_silence_windows=max(
-                1,
-                self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms,
-            ),
-            max_segment_windows=max(
-                1,
-                self._config.wake_word_window_seconds * 1000 // self._config.vad_frame_ms,
-            ),
-        )
-        for segment in segments:
-            self._process_voiced_segment(segment)
-
-    def _process_voiced_segment(self, pcm_bytes: bytes) -> None:
+    def _handle_wake_candidate(self, stream: BinaryIO, pcm_bytes: bytes) -> None:
         now = monotonic()
         if (now - self._last_wake_at) * 1000 < self._config.wake_word_cooldown_ms:
             return
 
         session_id = uuid4().hex
         session_started_at_ms = now_ms()
+        wake_audio_path = self._write_segment_wav(pcm_bytes)
+        started = monotonic()
+        result = self._client.transcribe_file(str(wake_audio_path), language="zh")
+        match = classify_wake_text(
+            result.text,
+            self._config.wake_word_phrase,
+            min_command_chars=self._config.wake_word_min_chars,
+        )
+        if not match.detected:
+            return
+
+        self._last_wake_at = monotonic()
+        self._publish_wake_event(
+            match,
+            wake_audio_path,
+            started,
+            session_id=session_id,
+            session_started_at_ms=session_started_at_ms,
+        )
+
+        if match.command_text and not match.needs_followup_audio:
+            self._publish_asr_text(
+                session_id=session_id,
+                session_started_at_ms=session_started_at_ms,
+                text=match.command_text,
+                audio_path=wake_audio_path,
+                started=started,
+                trigger="wake_word_inline",
+            )
+            return
+
+        followup_pcm = self._read_next_voice_segment(
+            stream,
+            timeout_s=self._config.wake_word_followup_timeout_seconds,
+        )
+        if not followup_pcm:
+            self.get_logger().info("wake word detected but no follow-up speech captured")
+            return
+
+        followup_audio_path = self._write_segment_wav(followup_pcm)
+        self._publish_transcribed_followup(
+            followup_audio_path,
+            session_id=session_id,
+            session_started_at_ms=session_started_at_ms,
+        )
+
+    def _publish_wake_event(
+        self,
+        match: WakeWordMatch,
+        audio_path: Path,
+        started: float,
+        *,
+        session_id: str,
+        session_started_at_ms: int,
+    ) -> None:
+        envelope = AsrTextEnvelope(
+            session_id=session_id,
+            text=match.command_text,
+            created_at_ms=now_ms(),
+            session_started_at_ms=session_started_at_ms,
+            latency_ms=int((monotonic() - started) * 1000),
+            source_file=str(audio_path),
+            language="zh",
+            trigger="wake_word_detected",
+            wake_phrase=self._config.wake_word_phrase,
+        )
+        self._wake_publisher.publish(String(data=envelope.to_json()))
+        self.get_logger().info(
+            f"wake_word_detected phrase={self._config.wake_word_phrase!r} "
+            f"inline_text={match.command_text!r}"
+        )
+
+    def _publish_transcribed_followup(
+        self,
+        audio_path: Path,
+        *,
+        session_id: str,
+        session_started_at_ms: int,
+    ) -> None:
+        started = monotonic()
+        result = self._client.transcribe_file(str(audio_path), language="zh")
+        self._publish_asr_text(
+            session_id=session_id,
+            session_started_at_ms=session_started_at_ms,
+            text=result.text.strip(),
+            audio_path=audio_path,
+            started=started,
+            trigger="wake_word_followup",
+            language=result.language,
+        )
+
+    def _publish_asr_text(
+        self,
+        *,
+        session_id: str,
+        session_started_at_ms: int,
+        text: str,
+        audio_path: Path,
+        started: float,
+        trigger: str,
+        language: str | None = "zh",
+    ) -> None:
+        envelope = AsrTextEnvelope(
+            session_id=session_id,
+            text=text,
+            created_at_ms=now_ms(),
+            session_started_at_ms=session_started_at_ms,
+            latency_ms=int((monotonic() - started) * 1000),
+            source_file=str(audio_path),
+            language=language,
+            trigger=trigger,
+            wake_phrase=self._config.wake_word_phrase,
+        )
+        self._asr_publisher.publish(String(data=envelope.to_json()))
+        self.get_logger().info(f"wake_word_session trigger={trigger} text={text!r}")
+
+    def _read_next_voice_segment(self, stream: BinaryIO, timeout_s: float | None = None) -> bytes | None:
+        deadline = monotonic() + timeout_s if timeout_s is not None else None
+        prebuffer: deque[bytes] = deque(maxlen=self._preroll_windows)
+        current: list[bytes] = []
+        voiced_windows = 0
+        trailing_silence = 0
+        max_segment_windows = max(
+            1,
+            (self._config.wake_word_followup_timeout_seconds * 1000) // self._config.vad_frame_ms,
+        )
+
+        while not self._stop_event.is_set():
+            if deadline is not None and monotonic() > deadline:
+                return None
+
+            window = stream.read(self._window_bytes)
+            if len(window) < self._window_bytes:
+                raise RuntimeError("audio stream ended unexpectedly")
+
+            is_voiced = pcm_rms(window) >= self._config.vad_rms_threshold
+            if current:
+                current.append(window)
+                if is_voiced:
+                    voiced_windows += 1
+                    trailing_silence = 0
+                else:
+                    trailing_silence += 1
+
+                if len(current) >= max_segment_windows:
+                    if voiced_windows >= 2:
+                        return b"".join(current)
+                    current = []
+                    prebuffer.clear()
+                    voiced_windows = 0
+                    trailing_silence = 0
+                    continue
+
+                if trailing_silence > self._trailing_silence_windows:
+                    if voiced_windows < 2:
+                        current = []
+                        prebuffer.clear()
+                        voiced_windows = 0
+                        trailing_silence = 0
+                        continue
+
+                    keep_count = max(
+                        0,
+                        len(current) - (trailing_silence - self._trailing_silence_windows),
+                    )
+                    return b"".join(current[:keep_count])
+            else:
+                prebuffer.append(window)
+                if is_voiced:
+                    current = list(prebuffer)
+                    voiced_windows = 1
+                    trailing_silence = 0
+
+        return None
+
+    def _write_segment_wav(self, pcm_bytes: bytes) -> Path:
+        session_id = uuid4().hex
         audio_path = self._wake_dir / f"{session_id}.wav"
         write_pcm_wav(
             str(audio_path),
@@ -130,30 +285,9 @@ class WakeWordNode(Node):
             sample_rate_hz=self._config.audio_sample_rate_hz,
             channels=self._config.audio_channels,
         )
+        return audio_path
 
-        started = monotonic()
-        result = self._client.transcribe_file(str(audio_path), language="zh")
-        stripped_text = strip_wake_phrase(result.text, self._config.wake_word_phrase)
-        if len(stripped_text) < self._config.wake_word_min_chars:
-            return
 
-        self._last_wake_at = monotonic()
-        envelope = AsrTextEnvelope(
-            session_id=session_id,
-            text=stripped_text,
-            created_at_ms=now_ms(),
-            session_started_at_ms=session_started_at_ms,
-            latency_ms=int((monotonic() - started) * 1000),
-            source_file=str(audio_path),
-            language=result.language,
-            trigger="wake_word",
-            wake_phrase=self._config.wake_word_phrase,
-        )
-        self._wake_publisher.publish(String(data=envelope.to_json()))
-        self._asr_publisher.publish(String(data=envelope.to_json()))
-        self.get_logger().info(
-            f"wake_word_detected phrase={self._config.wake_word_phrase!r} text={stripped_text!r}"
-        )
 def main(args: list[str] | None = None) -> None:
     require_rclpy()
     rclpy.init(args=args)
