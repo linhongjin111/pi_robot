@@ -57,9 +57,39 @@ Mic
 - [x] 仓库初始化
 - [x] `uv` 虚拟环境创建
 - [x] 架构与实施计划落档
-- [ ] Compose 骨架
-- [ ] ROS2 节点骨架
-- [ ] 本地 bridge/状态机 MVP
+- [x] Compose 骨架
+- [x] ROS2 节点骨架
+- [x] 本地状态机核心与动作契约
+- [ ] ASR / OpenClaw / Piper 真实桥接实现
+
+## Development
+
+1. 创建运行环境：
+
+   ```bash
+   cp .env.example .env
+   PATH=$HOME/.local/bin:$PATH uv sync --dev
+   ```
+
+2. 运行当前可验证内容：
+
+   ```bash
+   make check
+   ```
+
+3. 在安装好 Docker 的树莓派上启动容器：
+
+   ```bash
+   docker compose up --build
+   ```
+
+当前仓库已经实现：
+
+- Compose 和容器骨架
+- ROS2 Python 包结构
+- 单会话状态机核心
+- 白名单技能契约和 dry-run 执行器
+- 基础节点入口与 launch 文件
 
 ## Reference Links
 
