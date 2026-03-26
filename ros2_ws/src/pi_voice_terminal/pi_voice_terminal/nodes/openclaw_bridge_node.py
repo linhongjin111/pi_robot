@@ -7,7 +7,7 @@ from std_msgs.msg import String
 from ._ros import Node, rclpy, require_rclpy
 from ..core.clients import (
     OpenClawGatewayClient,
-    build_openclaw_chat_message,
+    build_openclaw_chat_request,
     sanitize_spoken_reply_text,
 )
 from ..core.config import EndpointConfig
@@ -52,11 +52,12 @@ class OpenClawBridgeNode(Node):
 
         started = monotonic()
         try:
-            gateway_message = build_openclaw_chat_message(asr.text)
+            gateway_request = build_openclaw_chat_request(asr.text)
             result = self._client.send_chat(
                 session_key=f"assistant:{asr.session_id}",
-                message=gateway_message or asr.text,
+                message=gateway_request.message or asr.text,
                 timeout_ms=self._config.openclaw_chat_timeout_ms,
+                idle_after_content_ms=gateway_request.idle_after_content_ms,
             )
             spoken_reply = sanitize_spoken_reply_text(result.reply_text)
             if spoken_reply != result.reply_text.strip():

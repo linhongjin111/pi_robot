@@ -4,7 +4,7 @@ from pathlib import Path
 import pi_voice_terminal.core.clients as clients_module
 from pi_voice_terminal.core.clients import (
     OpenClawGatewayClient,
-    build_openclaw_chat_message,
+    build_openclaw_chat_request,
     extract_actions_from_tool_events,
     extract_text_from_agent_stream_payload,
     extract_text_from_openclaw_message,
@@ -126,13 +126,21 @@ def test_sanitize_spoken_reply_text_returns_structured_reply_text() -> None:
     assert sanitize_spoken_reply_text(payload) == "好的，已打开蓝灯。"
 
 
-def test_build_openclaw_chat_message_wraps_user_request_in_json_contract() -> None:
-    message = build_openclaw_chat_message("打开绿灯")
+def test_build_openclaw_chat_request_wraps_action_request_in_json_contract() -> None:
+    request = build_openclaw_chat_request("打开绿灯")
 
-    assert "用户请求：打开绿灯" in message
-    assert '"reply_text"' in message
-    assert '"actions"' in message
-    assert "set_led" in message
+    assert "用户请求：打开绿灯" in request.message
+    assert '"reply_text"' in request.message
+    assert '"actions"' in request.message
+    assert "set_led" in request.message
+    assert request.idle_after_content_ms == 600
+
+
+def test_build_openclaw_chat_request_keeps_free_chat_natural() -> None:
+    request = build_openclaw_chat_request("你是谁")
+
+    assert request.message == "你是谁"
+    assert request.idle_after_content_ms == 1800
 
 
 def test_send_chat_handles_device_auth_and_agent_session_events(

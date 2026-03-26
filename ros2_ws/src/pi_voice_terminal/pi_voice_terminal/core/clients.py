@@ -53,6 +53,12 @@ class OpenClawChatResult:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class OpenClawChatRequest:
+    message: str
+    idle_after_content_ms: int
+
+
 _THINK_BLOCK_PATTERN = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _FINAL_REPLY_MARKERS = (
     "最终回答：",
@@ -74,6 +80,23 @@ _REASONING_PREFIXES = (
     "先让我",
     "先确认",
     "先分析",
+)
+_LOCAL_ACTION_HINTS = (
+    "灯",
+    "led",
+    "红灯",
+    "绿灯",
+    "蓝灯",
+    "颜色",
+    "音量",
+    "声音",
+    "扬声器",
+    "喇叭",
+    "servo",
+    "舵机",
+    "状态",
+    "设备状态",
+    "系统状态",
 )
 
 
@@ -257,20 +280,32 @@ def sanitize_spoken_reply_text(text: str) -> str:
     return candidate.strip()
 
 
-def build_openclaw_chat_message(user_text: str) -> str:
+def _looks_like_local_action_request(text: str) -> bool:
+    request = (text or "").strip().casefold()
+    if not request:
+        return False
+    return any(hint.casefold() in request for hint in _LOCAL_ACTION_HINTS)
+
+
+def build_openclaw_chat_request(user_text: str) -> OpenClawChatRequest:
     request = (user_text or "").strip()
     if not request:
-        return ""
+        return OpenClawChatRequest(message="", idle_after_content_ms=1800)
 
-    return (
-        "你是树莓派语音终端的本地动作规划器。"
-        "请优先给出紧凑结果，不要输出思考过程、不要输出 Markdown。"
-        "如果用户请求可以映射到本地技能，请只输出一个 JSON 对象，格式为 "
-        '{"reply_text":"好的，已帮你打开灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
-        "可用技能只有 set_led、servo_wave、query_status、set_volume。"
-        "如果请求不需要动作，也输出同样结构的 JSON，但 actions 传空数组。"
-        "颜色只允许 red、green、blue；音量范围 0 到 100；query_status 的 arguments 必须是空对象。"
-        f"用户请求：{request}"
+    if not _looks_like_local_action_request(request):
+        return OpenClawChatRequest(message=request, idle_after_content_ms=1800)
+
+    return OpenClawChatRequest(
+        message=(
+            "你是树莓派语音终端的本地动作规划器。"
+            "请优先给出紧凑结果，不要输出思考过程、不要输出 Markdown。"
+            "如果用户请求可以映射到本地技能，请只输出一个 JSON 对象，格式为 "
+            '{"reply_text":"好的，已帮你打开灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
+            "可用技能只有 set_led、servo_wave、query_status、set_volume。"
+            "颜色只允许 red、green、blue；音量范围 0 到 100；query_status 的 arguments 必须是空对象。"
+            f"用户请求：{request}"
+        ),
+        idle_after_content_ms=600,
     )
 
 
@@ -424,6 +459,7 @@ class OpenClawGatewayClient:
         message: str,
         idempotency_key: str | None = None,
         timeout_ms: int = 30000,
+        idle_after_content_ms: int | None = None,
     ) -> OpenClawChatResult:
         chat_request_id = uuid4().hex
         connect_request_id: str | None = None
@@ -435,6 +471,12 @@ class OpenClawGatewayClient:
         tool_events: list[dict[str, Any]] = []
         latest_reply_text = ""
         last_activity_at: float | None = None
+
+        effective_idle_after_content_s = (
+            self._idle_after_content_s
+            if idle_after_content_ms is None
+            else max(0.1, idle_after_content_ms / 1000)
+        )
 
         with ws_connect(
             self._url,
@@ -450,13 +492,13 @@ class OpenClawGatewayClient:
                 if (
                     has_partial_content
                     and last_activity_at
-                    and monotonic() - last_activity_at >= self._idle_after_content_s
+                    and monotonic() - last_activity_at >= effective_idle_after_content_s
                 ):
                     break
 
                 remaining = max(0.1, deadline - monotonic())
                 receive_timeout = (
-                    min(remaining, self._idle_after_content_s)
+                    min(remaining, effective_idle_after_content_s)
                     if has_partial_content and last_activity_at
                     else remaining
                 )
