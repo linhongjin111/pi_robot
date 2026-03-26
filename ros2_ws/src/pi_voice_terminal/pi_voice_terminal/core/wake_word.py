@@ -62,6 +62,8 @@ def _iter_wake_phrases(wake_phrase: str, aliases: tuple[str, ...] | list[str]) -
         normalized = (candidate or "").strip()
         if not normalized or normalized in seen:
             continue
+        if candidate != wake_phrase and len(_normalize_wake_text(normalized)) < 3:
+            continue
         seen.add(normalized)
         ordered.append(normalized)
     ordered.sort(key=lambda item: len(_normalize_wake_text(item)), reverse=True)
@@ -162,7 +164,11 @@ def classify_wake_text(
         normalized_text = _normalize_wake_text(raw_text)
         for candidate in candidates:
             normalized_candidate = _normalize_wake_text(candidate)
-            if not normalized_candidate or len(normalized_text) < len(normalized_candidate):
+            if (
+                not normalized_candidate
+                or len(normalized_candidate) < 3
+                or len(normalized_text) < len(normalized_candidate)
+            ):
                 continue
             prefix = normalized_text[: len(normalized_candidate)]
             distance = _bounded_edit_distance(prefix, normalized_candidate, max_edit_distance)

@@ -5,7 +5,7 @@ from time import monotonic
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
-from ..core.clients import OpenClawGatewayClient
+from ..core.clients import OpenClawGatewayClient, sanitize_spoken_reply_text
 from ..core.config import EndpointConfig
 from ..core.envelopes import AsrTextEnvelope, DialogReplyEnvelope, now_ms
 from ..core.topics import ASSISTANT_ASR_TEXT_TOPIC, ASSISTANT_DIALOG_REPLY_TOPIC
@@ -46,9 +46,15 @@ class OpenClawBridgeNode(Node):
                 session_key=f"assistant:{asr.session_id}",
                 message=asr.text,
             )
+            spoken_reply = sanitize_spoken_reply_text(result.reply_text)
+            if spoken_reply != result.reply_text.strip():
+                self.get_logger().info(
+                    "sanitized dialog reply for TTS; "
+                    f"raw_chars={len(result.reply_text.strip())} spoken_chars={len(spoken_reply)}"
+                )
             envelope = DialogReplyEnvelope(
                 session_id=asr.session_id,
-                reply_text=result.reply_text or "好的。",
+                reply_text=spoken_reply or "好的。",
                 created_at_ms=now_ms(),
                 session_started_at_ms=asr.session_started_at_ms,
                 latency_ms=int((monotonic() - started) * 1000),

@@ -53,6 +53,18 @@ def test_classify_wake_text_accepts_alias_and_fuzzy_prefixes() -> None:
     assert fuzzy_match.match_mode == "fuzzy"
 
 
+def test_classify_wake_text_does_not_fuzzy_match_too_short_alias() -> None:
+    miss = classify_wake_text(
+        "我怕帮你打开绿色的灯",
+        "小派你好",
+        min_command_chars=1,
+        aliases=("我怕",),
+        max_edit_distance=1,
+    )
+
+    assert miss.detected is False
+
+
 def test_collect_voiced_segments_builds_one_segment_from_voice_burst() -> None:
     windows = [
         _window(rms=10),

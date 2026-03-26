@@ -9,6 +9,7 @@ from pi_voice_terminal.core.clients import (
     extract_text_from_openclaw_message,
     extract_text_from_response_payload,
     extract_structured_reply_from_text,
+    sanitize_spoken_reply_text,
 )
 from pi_voice_terminal.core.config import EndpointConfig
 from pi_voice_terminal.core.envelopes import ActionResultEnvelope, DialogReplyEnvelope
@@ -102,6 +103,26 @@ def test_extract_structured_reply_from_text_returns_reply_and_actions() -> None:
     assert reply_text == "好的，已打开绿灯。"
     assert [action.name for action in actions] == ["set_led"]
     assert actions[0].arguments == {"on": True, "color": "green"}
+
+
+def test_sanitize_spoken_reply_text_prefers_final_reply_and_strips_think_block() -> None:
+    payload = """
+    <think>
+    先分析用户想法。
+    </think>
+    最终回答：好的，已帮你打开绿灯。
+    """
+
+    assert sanitize_spoken_reply_text(payload) == "好的，已帮你打开绿灯。"
+
+
+def test_sanitize_spoken_reply_text_returns_structured_reply_text() -> None:
+    payload = """
+    思考：先调用技能。
+    {"reply_text":"好的，已打开蓝灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"blue"}}]}
+    """
+
+    assert sanitize_spoken_reply_text(payload) == "好的，已打开蓝灯。"
 
 
 def test_send_chat_handles_device_auth_and_agent_session_events(

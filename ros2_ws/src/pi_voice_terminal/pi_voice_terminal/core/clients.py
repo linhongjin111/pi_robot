@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import platform
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, time
@@ -50,6 +51,30 @@ class OpenClawChatResult:
     final_response: dict[str, Any] = field(default_factory=dict)
     final_chat_event: dict[str, Any] = field(default_factory=dict)
     tool_events: list[dict[str, Any]] = field(default_factory=list)
+
+
+_THINK_BLOCK_PATTERN = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_FINAL_REPLY_MARKERS = (
+    "最终回答：",
+    "最终回答:",
+    "最终答案：",
+    "最终答案:",
+    "Final answer:",
+    "Final Answer:",
+)
+_REASONING_PREFIXES = (
+    "思考",
+    "分析",
+    "推理",
+    "reasoning",
+    "thought",
+    "让我先",
+    "让我来",
+    "我先",
+    "先让我",
+    "先确认",
+    "先分析",
+)
 
 
 def _extract_text_parts(content: Any) -> list[str]:
@@ -186,6 +211,50 @@ def extract_text_from_agent_stream_payload(payload: dict[str, Any] | None) -> st
             return extracted
 
     return extract_text_from_response_payload(payload)
+
+
+def _looks_like_reasoning_line(line: str) -> bool:
+    normalized = line.strip()
+    if not normalized:
+        return False
+    lowered = normalized.casefold()
+    return any(lowered.startswith(prefix.casefold()) for prefix in _REASONING_PREFIXES)
+
+
+def sanitize_spoken_reply_text(text: str) -> str:
+    candidate = (text or "").strip()
+    if not candidate:
+        return ""
+
+    structured = extract_structured_reply_from_text(candidate)
+    if structured is not None:
+        return structured[0].strip()
+
+    candidate = _THINK_BLOCK_PATTERN.sub("", candidate).strip()
+    if not candidate:
+        return ""
+
+    for marker in _FINAL_REPLY_MARKERS:
+        if marker in candidate:
+            candidate = candidate.rsplit(marker, 1)[-1].strip()
+
+    paragraphs = [item.strip() for item in re.split(r"\n\s*\n", candidate) if item.strip()]
+    if len(paragraphs) > 1:
+        non_reasoning_paragraphs = [item for item in paragraphs if not _looks_like_reasoning_line(item)]
+        if non_reasoning_paragraphs:
+            candidate = non_reasoning_paragraphs[-1]
+        else:
+            candidate = paragraphs[-1]
+
+    lines = [item.strip() for item in candidate.splitlines() if item.strip()]
+    if len(lines) > 1:
+        non_reasoning_lines = [item for item in lines if not _looks_like_reasoning_line(item)]
+        if non_reasoning_lines:
+            candidate = non_reasoning_lines[-1]
+        else:
+            candidate = lines[-1]
+
+    return candidate.strip()
 
 
 def extract_structured_reply_from_text(text: str) -> tuple[str, list[SkillAction]] | None:

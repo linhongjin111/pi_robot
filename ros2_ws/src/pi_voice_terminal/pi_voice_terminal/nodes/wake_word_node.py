@@ -20,8 +20,12 @@ from ..core.audio import (
 )
 from ..core.clients import WhisperHttpClient
 from ..core.config import EndpointConfig
-from ..core.envelopes import AsrTextEnvelope, now_ms
-from ..core.topics import ASSISTANT_ASR_TEXT_TOPIC, ASSISTANT_WAKE_EVENT_TOPIC
+from ..core.envelopes import AsrTextEnvelope, PlaybackStateEnvelope, now_ms
+from ..core.topics import (
+    ASSISTANT_ASR_TEXT_TOPIC,
+    ASSISTANT_PLAYBACK_STATE_TOPIC,
+    ASSISTANT_WAKE_EVENT_TOPIC,
+)
 from ..core.wake_word import WakeWordMatch, classify_wake_text
 
 
@@ -37,10 +41,15 @@ class WakeWordNode(Node):
         self._stop_event = Event()
         self._worker: Thread | None = None
         self._last_wake_at = 0.0
+        self._playback_active = False
+        self._playback_suppressed_until = 0.0
         self._source_window_bytes = self._compute_source_window_bytes()
         self._preroll_windows = max(0, self._config.vad_preroll_ms // self._config.vad_frame_ms)
         self._trailing_silence_windows = max(
             1, self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms
+        )
+        self._playback_subscription = self.create_subscription(
+            String, ASSISTANT_PLAYBACK_STATE_TOPIC, self._handle_playback_state, 10
         )
 
         if self._config.wake_word_enabled:
@@ -51,6 +60,7 @@ class WakeWordNode(Node):
                 f"wake_word_node enabled phrase={self._config.wake_word_phrase!r} "
                 f"aliases={aliases_text!r} "
                 f"max_edit_distance={self._config.wake_word_max_edit_distance} "
+                f"playback_suppress_ms={self._config.wake_word_playback_suppress_ms} "
                 f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s "
                 f"trailing_silence_ms={self._config.wake_word_trailing_silence_ms}"
             )
@@ -107,7 +117,33 @@ class WakeWordNode(Node):
             except subprocess.TimeoutExpired:
                 process.kill()
 
+    def _handle_playback_state(self, msg: String) -> None:
+        envelope = PlaybackStateEnvelope.from_json(msg.data)
+        now = monotonic()
+        if envelope.state in {"synthesized", "playing"}:
+            self._playback_active = True
+            self._playback_suppressed_until = max(
+                self._playback_suppressed_until,
+                now + (self._config.wake_word_playback_suppress_ms / 1000),
+            )
+            return
+
+        if envelope.state in {"completed", "failed"}:
+            self._playback_active = False
+            self._playback_suppressed_until = max(
+                self._playback_suppressed_until,
+                now + (self._config.wake_word_playback_suppress_ms / 1000),
+            )
+
+    def _wake_detection_suppressed(self) -> bool:
+        if self._playback_active:
+            return True
+        return monotonic() < self._playback_suppressed_until
+
     def _handle_wake_candidate(self, stream: BinaryIO, pcm_bytes: bytes) -> None:
+        if self._wake_detection_suppressed():
+            return
+
         now = monotonic()
         if (now - self._last_wake_at) * 1000 < self._config.wake_word_cooldown_ms:
             return
