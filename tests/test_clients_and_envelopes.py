@@ -4,6 +4,7 @@ from pathlib import Path
 import pi_voice_terminal.core.clients as clients_module
 from pi_voice_terminal.core.clients import (
     OpenClawGatewayClient,
+    build_openclaw_chat_message,
     extract_actions_from_tool_events,
     extract_text_from_agent_stream_payload,
     extract_text_from_openclaw_message,
@@ -123,6 +124,15 @@ def test_sanitize_spoken_reply_text_returns_structured_reply_text() -> None:
     """
 
     assert sanitize_spoken_reply_text(payload) == "好的，已打开蓝灯。"
+
+
+def test_build_openclaw_chat_message_wraps_user_request_in_json_contract() -> None:
+    message = build_openclaw_chat_message("打开绿灯")
+
+    assert "用户请求：打开绿灯" in message
+    assert '"reply_text"' in message
+    assert '"actions"' in message
+    assert "set_led" in message
 
 
 def test_send_chat_handles_device_auth_and_agent_session_events(
@@ -283,3 +293,13 @@ def test_endpoint_config_reads_token_file(tmp_path: Path, monkeypatch) -> None:
 
     config = EndpointConfig.from_env()
     assert config.openclaw_token == "secret-token"
+
+
+def test_endpoint_config_reads_openclaw_latency_tuning(monkeypatch) -> None:
+    monkeypatch.setenv("OPENCLAW_CHAT_TIMEOUT_MS", "16000")
+    monkeypatch.setenv("OPENCLAW_IDLE_AFTER_CONTENT_MS", "450")
+
+    config = EndpointConfig.from_env()
+
+    assert config.openclaw_chat_timeout_ms == 16000
+    assert config.openclaw_idle_after_content_ms == 450

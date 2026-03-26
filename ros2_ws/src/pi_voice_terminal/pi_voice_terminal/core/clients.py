@@ -257,6 +257,23 @@ def sanitize_spoken_reply_text(text: str) -> str:
     return candidate.strip()
 
 
+def build_openclaw_chat_message(user_text: str) -> str:
+    request = (user_text or "").strip()
+    if not request:
+        return ""
+
+    return (
+        "你是树莓派语音终端的本地动作规划器。"
+        "请优先给出紧凑结果，不要输出思考过程、不要输出 Markdown。"
+        "如果用户请求可以映射到本地技能，请只输出一个 JSON 对象，格式为 "
+        '{"reply_text":"好的，已帮你打开灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
+        "可用技能只有 set_led、servo_wave、query_status、set_volume。"
+        "如果请求不需要动作，也输出同样结构的 JSON，但 actions 传空数组。"
+        "颜色只允许 red、green、blue；音量范围 0 到 100；query_status 的 arguments 必须是空对象。"
+        f"用户请求：{request}"
+    )
+
+
 def extract_structured_reply_from_text(text: str) -> tuple[str, list[SkillAction]] | None:
     candidate = text.strip()
     if not candidate:
@@ -387,6 +404,7 @@ class OpenClawGatewayClient:
         token: str | None = None,
         state_dir: str | None = None,
         timeout_s: float = 45.0,
+        idle_after_content_ms: int = 600,
         client_version: str = "0.1.0",
     ) -> None:
         self._url = url
@@ -395,6 +413,7 @@ class OpenClawGatewayClient:
             Path(state_dir or "~/.local/state/pi-voice-terminal/openclaw-client").expanduser()
         )
         self._timeout_s = timeout_s
+        self._idle_after_content_s = max(0.1, idle_after_content_ms / 1000)
         self._client_version = client_version
         self._device_identity = load_or_create_device_identity(self._state_dir)
 
@@ -416,7 +435,6 @@ class OpenClawGatewayClient:
         tool_events: list[dict[str, Any]] = []
         latest_reply_text = ""
         last_activity_at: float | None = None
-        idle_after_content_s = 2.0
 
         with ws_connect(
             self._url,
@@ -432,13 +450,13 @@ class OpenClawGatewayClient:
                 if (
                     has_partial_content
                     and last_activity_at
-                    and monotonic() - last_activity_at >= idle_after_content_s
+                    and monotonic() - last_activity_at >= self._idle_after_content_s
                 ):
                     break
 
                 remaining = max(0.1, deadline - monotonic())
                 receive_timeout = (
-                    min(remaining, idle_after_content_s)
+                    min(remaining, self._idle_after_content_s)
                     if has_partial_content and last_activity_at
                     else remaining
                 )

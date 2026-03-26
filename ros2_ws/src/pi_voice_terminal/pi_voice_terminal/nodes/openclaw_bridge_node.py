@@ -5,7 +5,11 @@ from time import monotonic
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
-from ..core.clients import OpenClawGatewayClient, sanitize_spoken_reply_text
+from ..core.clients import (
+    OpenClawGatewayClient,
+    build_openclaw_chat_message,
+    sanitize_spoken_reply_text,
+)
 from ..core.config import EndpointConfig
 from ..core.envelopes import AsrTextEnvelope, DialogReplyEnvelope, now_ms
 from ..core.topics import ASSISTANT_ASR_TEXT_TOPIC, ASSISTANT_DIALOG_REPLY_TOPIC
@@ -19,12 +23,18 @@ class OpenClawBridgeNode(Node):
             self._config.openclaw_ws_url,
             token=self._config.openclaw_token,
             state_dir=self._config.openclaw_client_state_dir,
+            idle_after_content_ms=self._config.openclaw_idle_after_content_ms,
         )
         self._publisher = self.create_publisher(String, ASSISTANT_DIALOG_REPLY_TOPIC, 10)
         self._subscription = self.create_subscription(
             String, ASSISTANT_ASR_TEXT_TOPIC, self._handle_asr_text, 10
         )
-        self.get_logger().info(f"OpenClaw WS endpoint set to {self._config.openclaw_ws_url}")
+        self.get_logger().info(
+            "OpenClaw WS endpoint set to "
+            f"{self._config.openclaw_ws_url}; "
+            f"timeout_ms={self._config.openclaw_chat_timeout_ms} "
+            f"idle_after_content_ms={self._config.openclaw_idle_after_content_ms}"
+        )
 
     def _handle_asr_text(self, msg: String) -> None:
         asr = AsrTextEnvelope.from_json(msg.data)
@@ -42,9 +52,11 @@ class OpenClawBridgeNode(Node):
 
         started = monotonic()
         try:
+            gateway_message = build_openclaw_chat_message(asr.text)
             result = self._client.send_chat(
                 session_key=f"assistant:{asr.session_id}",
-                message=asr.text,
+                message=gateway_message or asr.text,
+                timeout_ms=self._config.openclaw_chat_timeout_ms,
             )
             spoken_reply = sanitize_spoken_reply_text(result.reply_text)
             if spoken_reply != result.reply_text.strip():

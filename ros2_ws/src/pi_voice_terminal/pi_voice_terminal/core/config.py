@@ -68,6 +68,8 @@ class EndpointConfig:
     openclaw_ws_url: str
     openclaw_token: str | None
     openclaw_client_state_dir: str
+    openclaw_chat_timeout_ms: int
+    openclaw_idle_after_content_ms: int
     piper_base_url: str
     assistant_log_dir: str
     playback_enabled: bool
@@ -116,6 +118,10 @@ class EndpointConfig:
             openclaw_client_state_dir=os.environ.get(
                 "OPENCLAW_CLIENT_STATE_DIR",
                 "/tmp/pi-voice-terminal/openclaw-client",
+            ),
+            openclaw_chat_timeout_ms=max(1000, _read_int_env("OPENCLAW_CHAT_TIMEOUT_MS", 18000)),
+            openclaw_idle_after_content_ms=max(
+                100, _read_int_env("OPENCLAW_IDLE_AFTER_CONTENT_MS", 600)
             ),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
