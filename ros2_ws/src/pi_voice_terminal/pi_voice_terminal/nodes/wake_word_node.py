@@ -48,7 +48,8 @@ class WakeWordNode(Node):
             self._worker.start()
             self.get_logger().info(
                 f"wake_word_node enabled phrase={self._config.wake_word_phrase!r} "
-                f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s"
+                f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s "
+                f"trailing_silence_ms={self._config.wake_word_trailing_silence_ms}"
             )
         else:
             self.get_logger().info("wake_word_node disabled by ASSISTANT_WAKE_WORD_ENABLED=false")
