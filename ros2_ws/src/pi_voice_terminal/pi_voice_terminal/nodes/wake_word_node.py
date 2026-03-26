@@ -27,7 +27,7 @@ from ..core.topics import (
     ASSISTANT_TTS_TEXT_TOPIC,
     ASSISTANT_WAKE_EVENT_TOPIC,
 )
-from ..core.wake_word import WakeWordMatch, classify_wake_text
+from ..core.wake_word import WakeWordMatch, classify_wake_text, looks_like_non_speech_text
 
 
 class WakeWordNode(Node):
@@ -44,6 +44,7 @@ class WakeWordNode(Node):
         self._last_wake_at = 0.0
         self._playback_active = False
         self._playback_suppressed_until = 0.0
+        self._noise_suppressed_until = 0.0
         self._source_window_bytes = self._compute_source_window_bytes()
         self._preroll_windows = max(0, self._config.vad_preroll_ms // self._config.vad_frame_ms)
         self._trailing_silence_windows = max(
@@ -65,6 +66,7 @@ class WakeWordNode(Node):
                 f"aliases={aliases_text!r} "
                 f"max_edit_distance={self._config.wake_word_max_edit_distance} "
                 f"playback_suppress_ms={self._config.wake_word_playback_suppress_ms} "
+                f"noise_cooldown_ms={self._config.wake_word_noise_cooldown_ms} "
                 f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s "
                 f"trailing_silence_ms={self._config.wake_word_trailing_silence_ms}"
             )
@@ -150,7 +152,8 @@ class WakeWordNode(Node):
     def _wake_detection_suppressed(self) -> bool:
         if self._playback_active:
             return True
-        return monotonic() < self._playback_suppressed_until
+        now = monotonic()
+        return now < self._playback_suppressed_until or now < self._noise_suppressed_until
 
     def _handle_wake_candidate(self, stream: BinaryIO, pcm_bytes: bytes) -> None:
         if self._wake_detection_suppressed():
@@ -175,7 +178,17 @@ class WakeWordNode(Node):
         if not match.detected:
             candidate_text = result.text.strip()
             if candidate_text:
-                self.get_logger().info(f"wake_candidate_miss text={candidate_text!r}")
+                if looks_like_non_speech_text(candidate_text):
+                    self._noise_suppressed_until = max(
+                        self._noise_suppressed_until,
+                        monotonic() + (self._config.wake_word_noise_cooldown_ms / 1000),
+                    )
+                    self.get_logger().info(
+                        f"wake_candidate_noise text={candidate_text!r} "
+                        f"cooldown_ms={self._config.wake_word_noise_cooldown_ms}"
+                    )
+                else:
+                    self.get_logger().info(f"wake_candidate_miss text={candidate_text!r}")
             return
 
         self._last_wake_at = monotonic()

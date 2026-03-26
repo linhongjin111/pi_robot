@@ -7,7 +7,11 @@ from pi_voice_terminal.core.state_machine import (
     SessionEventType,
     SessionStateMachine,
 )
-from pi_voice_terminal.core.wake_word import classify_wake_text, strip_wake_phrase
+from pi_voice_terminal.core.wake_word import (
+    classify_wake_text,
+    looks_like_non_speech_text,
+    strip_wake_phrase,
+)
 
 
 def test_strip_wake_phrase_returns_remaining_command() -> None:
@@ -63,6 +67,12 @@ def test_classify_wake_text_does_not_fuzzy_match_too_short_alias() -> None:
     )
 
     assert miss.detected is False
+
+
+def test_looks_like_non_speech_text_detects_caption_like_outputs() -> None:
+    assert looks_like_non_speech_text("(字幕:J Chong)") is True
+    assert looks_like_non_speech_text("(拍攝)") is True
+    assert looks_like_non_speech_text("小派你好，打开绿灯") is False
 
 
 def test_collect_voiced_segments_builds_one_segment_from_voice_burst() -> None:

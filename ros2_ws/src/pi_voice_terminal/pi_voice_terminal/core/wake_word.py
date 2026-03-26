@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 _WAKE_PUNCTUATION = ("，", ",", "。", ".", "！", "!", "？", "?", "：", ":", "、", " ")
 _WAKE_CONNECTOR_PREFIXES = (
@@ -14,6 +15,15 @@ _WAKE_CONNECTOR_PREFIXES = (
     "呢",
     "哦",
     "喔",
+)
+_NON_SPEECH_PATTERN = re.compile(r"^[\\(\\[（【].*[\\)\\]）】]$")
+_NON_SPEECH_KEYWORDS = (
+    "字幕",
+    "拍摄",
+    "拍攝",
+    "caption",
+    "music",
+    "j chong",
 )
 
 
@@ -32,6 +42,19 @@ def _normalize_wake_text(text: str) -> str:
         for character in (text or "").strip()
         if not character.isspace() and character not in _WAKE_PUNCTUATION
     )
+
+
+def looks_like_non_speech_text(text: str) -> bool:
+    candidate = (text or "").strip()
+    if not candidate:
+        return True
+
+    lowered = candidate.casefold()
+    if _NON_SPEECH_PATTERN.match(candidate):
+        return True
+    if any(keyword in lowered for keyword in _NON_SPEECH_KEYWORDS):
+        return True
+    return False
 
 
 def _strip_leading_connectors(text: str) -> str:
