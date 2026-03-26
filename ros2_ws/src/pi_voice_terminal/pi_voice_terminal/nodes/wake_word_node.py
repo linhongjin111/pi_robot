@@ -46,8 +46,11 @@ class WakeWordNode(Node):
         if self._config.wake_word_enabled:
             self._worker = Thread(target=self._run_loop, name="wake-word-listener", daemon=True)
             self._worker.start()
+            aliases_text = ",".join(self._config.wake_word_aliases) or "-"
             self.get_logger().info(
                 f"wake_word_node enabled phrase={self._config.wake_word_phrase!r} "
+                f"aliases={aliases_text!r} "
+                f"max_edit_distance={self._config.wake_word_max_edit_distance} "
                 f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s "
                 f"trailing_silence_ms={self._config.wake_word_trailing_silence_ms}"
             )
@@ -118,8 +121,13 @@ class WakeWordNode(Node):
             result.text,
             self._config.wake_word_phrase,
             min_command_chars=self._config.wake_word_min_chars,
+            aliases=self._config.wake_word_aliases,
+            max_edit_distance=self._config.wake_word_max_edit_distance,
         )
         if not match.detected:
+            candidate_text = result.text.strip()
+            if candidate_text:
+                self.get_logger().info(f"wake_candidate_miss text={candidate_text!r}")
             return
 
         self._last_wake_at = monotonic()
@@ -180,6 +188,8 @@ class WakeWordNode(Node):
         self._wake_publisher.publish(String(data=envelope.to_json()))
         self.get_logger().info(
             f"wake_word_detected phrase={self._config.wake_word_phrase!r} "
+            f"matched_phrase={match.matched_phrase!r} "
+            f"match_mode={match.match_mode} "
             f"inline_text={match.command_text!r}"
         )
 

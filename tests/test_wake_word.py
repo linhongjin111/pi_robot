@@ -11,24 +11,46 @@ from pi_voice_terminal.core.wake_word import classify_wake_text, strip_wake_phra
 
 
 def test_strip_wake_phrase_returns_remaining_command() -> None:
-    assert strip_wake_phrase("小派，打开客厅灯", "小派") == "打开客厅灯"
-    assert strip_wake_phrase("小派 打开风扇", "小派") == "打开风扇"
-    assert strip_wake_phrase("打开客厅灯", "小派") == ""
+    assert strip_wake_phrase("小派你好，打开客厅灯", "小派你好") == "打开客厅灯"
+    assert strip_wake_phrase("小派你好啊 打开风扇", "小派你好") == "打开风扇"
+    assert strip_wake_phrase("打开客厅灯", "小派你好") == ""
 
 
 def test_classify_wake_text_distinguishes_followup_and_inline_command() -> None:
-    wake_only = classify_wake_text("小派", "小派", min_command_chars=1)
+    wake_only = classify_wake_text("小派你好", "小派你好", min_command_chars=1)
     assert wake_only.detected is True
     assert wake_only.command_text == ""
     assert wake_only.needs_followup_audio is True
 
-    inline_command = classify_wake_text("小派，打开客厅灯", "小派", min_command_chars=1)
+    inline_command = classify_wake_text("小派你好，打开客厅灯", "小派你好", min_command_chars=1)
     assert inline_command.detected is True
     assert inline_command.command_text == "打开客厅灯"
     assert inline_command.needs_followup_audio is False
 
-    miss = classify_wake_text("打开客厅灯", "小派", min_command_chars=1)
+    miss = classify_wake_text("打开客厅灯", "小派你好", min_command_chars=1)
     assert miss.detected is False
+
+
+def test_classify_wake_text_accepts_alias_and_fuzzy_prefixes() -> None:
+    alias_match = classify_wake_text(
+        "我怕你好，帮我打开绿色的灯",
+        "小派你好",
+        min_command_chars=1,
+        aliases=("我怕你好", "我怕"),
+    )
+    assert alias_match.detected is True
+    assert alias_match.command_text == "帮我打开绿色的灯"
+    assert alias_match.match_mode == "alias"
+
+    fuzzy_match = classify_wake_text(
+        "小派你号，帮我打开蓝色的灯",
+        "小派你好",
+        min_command_chars=1,
+        max_edit_distance=1,
+    )
+    assert fuzzy_match.detected is True
+    assert fuzzy_match.command_text == "帮我打开蓝色的灯"
+    assert fuzzy_match.match_mode == "fuzzy"
 
 
 def test_collect_voiced_segments_builds_one_segment_from_voice_burst() -> None:
