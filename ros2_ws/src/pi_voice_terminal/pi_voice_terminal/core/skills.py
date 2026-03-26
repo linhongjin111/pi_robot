@@ -9,9 +9,9 @@ from time import monotonic
 from typing import Callable, Protocol
 
 try:
-    from gpiozero import RGBLED as GpioZeroRGBLED
+    from gpiozero import LED as GpioZeroLED
 except ImportError:
-    GpioZeroRGBLED = None
+    GpioZeroLED = None
 
 from .contracts import SkillAction, SkillReceipt, normalize_led_color
 
@@ -44,11 +44,11 @@ class RgbLedDevice(Protocol):
     def close(self) -> None: ...
 
 
-class GpioZeroRgbLedAdapter:
-    _COLOR_VALUES = {
-        "red": (1.0, 0.0, 0.0),
-        "green": (0.0, 1.0, 0.0),
-        "blue": (0.0, 0.0, 1.0),
+class GpioZeroTriColorLedAdapter:
+    _COLOR_PINS = {
+        "red": "red",
+        "green": "green",
+        "blue": "blue",
     }
 
     def __init__(
@@ -58,28 +58,33 @@ class GpioZeroRgbLedAdapter:
         blue_pin: int,
         active_high: bool,
     ) -> None:
-        if GpioZeroRGBLED is None:
+        if GpioZeroLED is None:
             raise RuntimeError("gpiozero is not installed; run `uv sync --dev` or rebuild ros2_app")
         try:
-            self._device = GpioZeroRGBLED(
-                red=red_pin,
-                green=green_pin,
-                blue=blue_pin,
-                active_high=active_high,
-            )
+            self._device = {
+                "red": GpioZeroLED(red_pin, active_high=active_high),
+                "green": GpioZeroLED(green_pin, active_high=active_high),
+                "blue": GpioZeroLED(blue_pin, active_high=active_high),
+            }
         except Exception as exc:
             raise RuntimeError(
                 f"failed to initialize RGB LED on GPIO{red_pin}/GPIO{green_pin}/GPIO{blue_pin}: {exc}"
             ) from exc
 
     def set_color(self, color: str) -> None:
-        self._device.color = self._COLOR_VALUES[color]
+        for channel_name, channel in self._device.items():
+            if channel_name == self._COLOR_PINS[color]:
+                channel.on()
+            else:
+                channel.off()
 
     def off(self) -> None:
-        self._device.off()
+        for channel in self._device.values():
+            channel.off()
 
     def close(self) -> None:
-        self._device.close()
+        for channel in self._device.values():
+            channel.close()
 
 
 def _build_gpiozero_rgb_led(
@@ -88,7 +93,7 @@ def _build_gpiozero_rgb_led(
     blue_pin: int,
     active_high: bool,
 ) -> RgbLedDevice:
-    return GpioZeroRgbLedAdapter(red_pin, green_pin, blue_pin, active_high)
+    return GpioZeroTriColorLedAdapter(red_pin, green_pin, blue_pin, active_high)
 
 
 class LocalActionExecutor:
