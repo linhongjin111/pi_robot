@@ -20,10 +20,11 @@ from ..core.audio import (
 )
 from ..core.clients import WhisperHttpClient
 from ..core.config import EndpointConfig
-from ..core.envelopes import AsrTextEnvelope, PlaybackStateEnvelope, now_ms
+from ..core.envelopes import AsrTextEnvelope, PlaybackStateEnvelope, TtsRequestEnvelope, now_ms
 from ..core.topics import (
     ASSISTANT_ASR_TEXT_TOPIC,
     ASSISTANT_PLAYBACK_STATE_TOPIC,
+    ASSISTANT_TTS_TEXT_TOPIC,
     ASSISTANT_WAKE_EVENT_TOPIC,
 )
 from ..core.wake_word import WakeWordMatch, classify_wake_text
@@ -50,6 +51,9 @@ class WakeWordNode(Node):
         )
         self._playback_subscription = self.create_subscription(
             String, ASSISTANT_PLAYBACK_STATE_TOPIC, self._handle_playback_state, 10
+        )
+        self._tts_subscription = self.create_subscription(
+            String, ASSISTANT_TTS_TEXT_TOPIC, self._handle_tts_request, 10
         )
 
         if self._config.wake_word_enabled:
@@ -134,6 +138,14 @@ class WakeWordNode(Node):
                 self._playback_suppressed_until,
                 now + (self._config.wake_word_playback_suppress_ms / 1000),
             )
+
+    def _handle_tts_request(self, msg: String) -> None:
+        del msg
+        self._playback_active = True
+        self._playback_suppressed_until = max(
+            self._playback_suppressed_until,
+            monotonic() + (self._config.wake_word_playback_suppress_ms / 1000),
+        )
 
     def _wake_detection_suppressed(self) -> bool:
         if self._playback_active:
@@ -300,6 +312,12 @@ class WakeWordNode(Node):
                 output_sample_rate_hz=self._config.audio_sample_rate_hz,
                 channel_select=self._config.audio_capture_channel_select,
             )
+            if self._wake_detection_suppressed():
+                prebuffer.clear()
+                current = []
+                voiced_windows = 0
+                trailing_silence = 0
+                continue
             is_voiced = pcm_rms(converted_window) >= self._config.vad_rms_threshold
             if current:
                 current.append(converted_window)

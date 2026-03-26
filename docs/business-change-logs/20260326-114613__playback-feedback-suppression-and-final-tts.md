@@ -10,7 +10,7 @@
 
 ## Key Changes
 - 新增 `ASSISTANT_WAKE_WORD_PLAYBACK_SUPPRESS_MS` 配置，控制播报期间及播报后的唤醒抑制窗口。
-- `wake_word_node` 订阅播放状态并在 `synthesized/playing/completed/failed` 阶段更新抑制状态。
+- `wake_word_node` 在 `TTS request` 阶段就提前进入抑制，并在 `synthesized/playing/completed/failed` 阶段持续更新抑制状态。
 - 唤醒词匹配逻辑忽略过短别名，减少两字近音词带来的误触发风险。
 - OpenClaw 桥接层新增可播报文本清洗逻辑，优先保留结构化 `reply_text` 并过滤 `<think>`、`最终回答` 前缀及常见思考行。
 

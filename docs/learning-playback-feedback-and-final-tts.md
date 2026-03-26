@@ -47,14 +47,17 @@ TTS 播报
 
 `wake_word_node` 现在订阅了：
 
+- `/assistant/tts_text`
 - `/assistant/playback_state`
 
-当收到：
+当收到新的 TTS 请求时，会先进入抑制状态。
+
+之后再根据播放状态：
 
 - `synthesized`
 - `playing`
 
-时，会立刻进入唤醒抑制状态。
+继续保持禁听。
 
 当收到：
 
@@ -127,9 +130,11 @@ ASSISTANT_WAKE_WORD_PLAYBACK_SUPPRESS_MS=2000
 
 这里增加了：
 
+- 在 `TTS request` 阶段提前进入抑制
 - 对 `/assistant/playback_state` 的订阅
 - 播报活动状态追踪
 - 播报完成后的额外冷却期
+- 在采集循环里直接丢弃抑制窗口内音频
 
 ### `wake_word.py`
 
