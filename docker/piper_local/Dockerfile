@@ -11,6 +11,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir \
-    "piper-tts[http]"
+    "piper-tts[http]" \
+    fastapi \
+    websockets \
+    uvicorn
+
+COPY docker/piper_local/piper_server.py /opt/piper_server.py
 
 WORKDIR /models

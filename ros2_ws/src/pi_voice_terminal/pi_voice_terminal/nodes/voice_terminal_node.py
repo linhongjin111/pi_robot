@@ -1602,7 +1602,19 @@ class VoiceTerminalNode(Node):
             )
 
             finalized = (
-                stream_session.finish(timeout_s=finalize_timeout_seconds(capture_timeout_s=timeout_s))
+                stream_session.finish(
+                    timeout_s=finalize_timeout_seconds(
+                        audio_seconds=(
+                            len(pcm_bytes)
+                            / (
+                                self._config.audio_sample_rate_hz
+                                * self._config.audio_channels
+                                * 2
+                            )
+                        ),
+                        capture_timeout_s=timeout_s,
+                    )
+                )
                 if stream_session is not None
                 else None
             )

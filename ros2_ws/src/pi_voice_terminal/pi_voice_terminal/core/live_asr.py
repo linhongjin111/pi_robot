@@ -105,5 +105,6 @@ class StreamingAsrSession:
                 self._final_text = event.text
 
 
-def finalize_timeout_seconds(*, capture_timeout_s: float | None) -> float:
-    return max(5.0, min(20.0, float(capture_timeout_s or 10.0) + 4.0))
+def finalize_timeout_seconds(*, audio_seconds: float | None = None, capture_timeout_s: float | None = None) -> float:
+    basis_seconds = float(audio_seconds or capture_timeout_s or 10.0)
+    return max(8.0, min(45.0, basis_seconds * 4.0 + 2.0))
