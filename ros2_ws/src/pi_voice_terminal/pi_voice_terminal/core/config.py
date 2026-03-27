@@ -126,6 +126,7 @@ class EndpointConfig:
     wake_word_cooldown_ms: int
     wake_word_trailing_silence_ms: int
     wake_word_followup_timeout_seconds: int
+    barge_in_enabled: bool
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
@@ -252,6 +253,7 @@ class EndpointConfig:
             wake_word_followup_timeout_seconds=_read_int_env(
                 "ASSISTANT_WAKE_WORD_FOLLOWUP_TIMEOUT_SECONDS", 8
             ),
+            barge_in_enabled=_read_bool_env("ASSISTANT_BARGE_IN_ENABLED", True),
         )
 
     @property

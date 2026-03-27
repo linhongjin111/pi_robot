@@ -48,6 +48,7 @@ from ..core.envelopes import (
 from ..core.kws import TemplateWakeWordEngine, bootstrap_wake_word_templates
 from ..core.live_asr import StreamingAsrSession, finalize_timeout_seconds
 from ..core.mcp import DeviceMcpServer
+from ..core.playback_control import apply_playback_state, wake_detection_suppressed
 from ..core.skills import LocalActionExecutor
 from ..core.streaming import ReplyTextChunker
 from ..core.vad import VadFactoryConfig, build_voice_activity_detector
@@ -209,6 +210,7 @@ class VoiceTerminalNode(Node):
             f"wake_word_enabled={self._config.wake_word_enabled} "
             f"wake_engine={self._active_wake_word_engine} "
             f"vad_engine={self._active_vad_engine} "
+            f"barge_in={self._config.barge_in_enabled} "
             f"openclaw={self._config.openclaw_ws_url} "
             f"whisper={self._config.whisper_base_url} "
             f"piper={self._config.piper_base_url}"
@@ -265,6 +267,16 @@ class VoiceTerminalNode(Node):
     ) -> Trigger.Response:
         del request
         interrupted = self._interrupt_playback_process()
+        if interrupted:
+            active_session_id = self._state_machine.session_id
+            if active_session_id:
+                self._dispatch_state(SessionEventType.INTERRUPT, session_id=active_session_id)
+                self._publish_playback_state(
+                    session_id=active_session_id,
+                    session_started_at_ms=now_ms(),
+                    state="interrupted",
+                    latency_ms=0,
+                )
         response.success = interrupted
         response.message = "playback interrupted" if interrupted else "no playback process"
         return response
@@ -287,6 +299,7 @@ class VoiceTerminalNode(Node):
             "wake_word_enabled": self._config.wake_word_enabled,
             "wake_word_engine": self._active_wake_word_engine,
             "vad_engine": self._active_vad_engine,
+            "barge_in_enabled": self._config.barge_in_enabled,
             "playback_active": self._playback_active,
             "session_busy": self._session_lock.locked(),
             "device": device_status_payload,
@@ -1192,7 +1205,11 @@ class VoiceTerminalNode(Node):
                 raise RuntimeError("wake word stream stdout unavailable")
 
             while not self._stop_event.is_set() and not self._wake_pause_requested.is_set():
-                segment = self._read_next_voice_segment(process.stdout)
+                segment = self._read_next_voice_segment(
+                    process.stdout,
+                    allow_barge_in=self._config.barge_in_enabled,
+                    respect_wake_suppression=True,
+                )
                 if not segment:
                     continue
                 self._handle_wake_candidate(process.stdout, segment)
@@ -1205,7 +1222,11 @@ class VoiceTerminalNode(Node):
                 process.wait(timeout=1.0)
 
     def _handle_wake_candidate(self, stream: BinaryIO, pcm_bytes: bytes) -> None:
-        if self._session_lock.locked() or self._wake_detection_suppressed():
+        if self._session_lock.locked() and not (
+            self._playback_active and self._config.barge_in_enabled
+        ):
+            return
+        if self._wake_detection_suppressed(allow_barge_in=self._config.barge_in_enabled):
             return
 
         now = monotonic()
@@ -1221,12 +1242,16 @@ class VoiceTerminalNode(Node):
         if not match.detected:
             return
 
-        if not self._session_lock.acquire(blocking=False):
+        session_id = uuid4().hex
+        session_started_at_ms = now_ms()
+        if self._playback_active and self._config.barge_in_enabled:
+            if not self._prepare_barge_in_session(session_id=session_id):
+                self.get_logger().info("barge-in wake ignored because playback session did not yield")
+                return
+        elif not self._session_lock.acquire(blocking=False):
             self.get_logger().info("wake word ignored because a session is already active")
             return
 
-        session_id = uuid4().hex
-        session_started_at_ms = now_ms()
         self._last_wake_at = monotonic()
         self._dispatch_state(SessionEventType.START_LISTENING, session_id=session_id)
         self._publish_wake_event(
@@ -1284,6 +1309,26 @@ class VoiceTerminalNode(Node):
                 "asr_error": followup_error,
             },
         )
+
+    def _prepare_barge_in_session(self, *, session_id: str) -> bool:
+        active_session_id = self._state_machine.session_id
+        if active_session_id:
+            self._dispatch_state(SessionEventType.INTERRUPT, session_id=active_session_id)
+
+        interrupted = self._interrupt_playback_process()
+        if interrupted:
+            self._publish_playback_state(
+                session_id=active_session_id or session_id,
+                session_started_at_ms=now_ms(),
+                state="interrupted",
+                latency_ms=0,
+            )
+
+        deadline = monotonic() + 1.5
+        while self._session_lock.locked() and monotonic() < deadline:
+            sleep(0.02)
+
+        return self._session_lock.acquire(blocking=False)
 
     def _match_wake_candidate(
         self,
@@ -1363,12 +1408,16 @@ class VoiceTerminalNode(Node):
         stream: BinaryIO,
         timeout_s: float | None = None,
         max_segment_duration_s: int | None = None,
+        allow_barge_in: bool = False,
+        respect_wake_suppression: bool = True,
     ) -> bytes | None:
         return self._read_next_voice_segment_streaming(
             stream,
             timeout_s=timeout_s,
             max_segment_duration_s=max_segment_duration_s,
             on_window=None,
+            allow_barge_in=allow_barge_in,
+            respect_wake_suppression=respect_wake_suppression,
         )
 
     def _read_next_voice_segment_streaming(
@@ -1378,6 +1427,8 @@ class VoiceTerminalNode(Node):
         timeout_s: float | None = None,
         max_segment_duration_s: int | None = None,
         on_window=None,
+        allow_barge_in: bool = False,
+        respect_wake_suppression: bool = True,
     ) -> bytes | None:
         deadline = monotonic() + timeout_s if timeout_s is not None else None
         prebuffer: deque[bytes] = deque(maxlen=self._preroll_windows)
@@ -1409,7 +1460,9 @@ class VoiceTerminalNode(Node):
                 channel_select=self._config.audio_capture_channel_select,
             )
             processed_window = self._audio_frontend.process_window(converted_window)
-            if self._wake_detection_suppressed():
+            if respect_wake_suppression and self._wake_detection_suppressed(
+                allow_barge_in=allow_barge_in
+            ):
                 prebuffer.clear()
                 current = []
                 voiced_windows = 0
@@ -1534,6 +1587,7 @@ class VoiceTerminalNode(Node):
                 timeout_s=timeout_s,
                 max_segment_duration_s=max_segment_duration_s,
                 on_window=on_window,
+                respect_wake_suppression=False,
             )
             if not pcm_bytes:
                 raise TimeoutError("no speech captured before timeout")
@@ -1705,11 +1759,15 @@ class VoiceTerminalNode(Node):
             process.wait(timeout=1.0)
         return True
 
-    def _wake_detection_suppressed(self) -> bool:
-        if self._playback_active:
-            return True
-        now = monotonic()
-        return now < self._playback_suppressed_until or now < self._noise_suppressed_until
+    def _wake_detection_suppressed(self, *, allow_barge_in: bool = False) -> bool:
+        return wake_detection_suppressed(
+            playback_active=self._playback_active,
+            playback_suppressed_until=self._playback_suppressed_until,
+            noise_suppressed_until=self._noise_suppressed_until,
+            now=monotonic(),
+            barge_in_enabled=self._config.barge_in_enabled,
+            allow_barge_in=allow_barge_in,
+        )
 
     def _publish_audio_capture(
         self,
@@ -1833,18 +1891,15 @@ class VoiceTerminalNode(Node):
                 ).to_json()
             )
         )
-        if state in {"synthesized", "playing"}:
-            self._playback_active = True
-            self._playback_suppressed_until = max(
-                self._playback_suppressed_until,
-                monotonic() + (self._config.wake_word_playback_suppress_ms / 1000),
-            )
-        elif state in {"completed", "failed"}:
-            self._playback_active = False
-            self._playback_suppressed_until = max(
-                self._playback_suppressed_until,
-                monotonic() + (self._config.wake_word_playback_suppress_ms / 1000),
-            )
+        playback_state = apply_playback_state(
+            playback_active=self._playback_active,
+            playback_suppressed_until=self._playback_suppressed_until,
+            state=state,
+            now=monotonic(),
+            suppress_ms=self._config.wake_word_playback_suppress_ms,
+        )
+        self._playback_active = playback_state.playback_active
+        self._playback_suppressed_until = playback_state.playback_suppressed_until
 
     def _dispatch_state(
         self,

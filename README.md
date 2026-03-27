@@ -187,6 +187,7 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 - 唤醒词默认优先走 `template_kws`，即“轻量 VAD 切候选段 + 本地模板 KWS 判定 + 后续整句采集”
 - 候选段切分和会话期端点默认使用 `WebRTC VAD`，并在 VAD 前做一层本地频谱降噪
 - 语音输入默认要求 `Whisper WS /ws` 流式链路可用，采集窗口内直接发送 pre-roll 和实时帧，不再用整段 WAV 作为主识别路径
+- 播放中如果再次说出唤醒词，系统会先中断当前播报，再直接切回新的会话采集
 - 模板目录默认在 `logs/wake_word_templates/`；如果目录为空，系统会尝试从已有 `logs/wake_word/*.wav` 中筛出纯唤醒样本自动自举
 - 本地动作执行已收敛到设备侧 MCP 工具层，当前已支持 `query_status` / `set_volume` / `set_led`
 - `set_led` 当前按 RGB LED 接线执行，默认 `Red=GPIO17 / Green=GPIO27 / Blue=GPIO22`
