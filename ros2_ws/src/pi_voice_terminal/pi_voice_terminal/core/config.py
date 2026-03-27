@@ -39,6 +39,16 @@ def _read_bool_env(name: str, default: bool) -> bool:
     return default
 
 
+def _read_float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def _normalize_channel_select(value: str | None) -> str:
     normalized = (value or "left").strip().lower()
     if normalized in {"left", "right"}:
@@ -64,12 +74,20 @@ def _read_csv_env(name: str) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class EndpointConfig:
+    assistant_device_name: str
+    assistant_device_version: str
+    assistant_runtime_mode: str
+    assistant_wake_word_engine: str
+    wake_word_template_dir: str
+    wake_word_kws_threshold: float
+    wake_word_kws_bootstrap_limit: int
     whisper_base_url: str
-    openclaw_ws_url: str
-    openclaw_token: str | None
+    grok2api_base_url: str
+    grok2api_api_key: str | None
+    grok2api_model: str
     openclaw_client_state_dir: str
-    openclaw_chat_timeout_ms: int
-    openclaw_idle_after_content_ms: int
+    grok2api_chat_timeout_ms: int
+    grok2api_idle_after_content_ms: int
     piper_base_url: str
     assistant_log_dir: str
     playback_enabled: bool
@@ -106,22 +124,60 @@ class EndpointConfig:
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
-        token = os.environ.get("OPENCLAW_TOKEN") or _read_optional_text_file(
-            os.environ.get("OPENCLAW_TOKEN_FILE")
+        grok2api_api_key = (
+            os.environ.get("OPENCLAW_TOKEN")
+            or _read_optional_text_file(os.environ.get("OPENCLAW_TOKEN_FILE"))
+            or os.environ.get("GROK2API_API_KEY")
+            or _read_optional_text_file(os.environ.get("GROK2API_API_KEY_FILE"))
         )
         raw_default_color = os.environ.get("ASSISTANT_LED_DEFAULT_COLOR", "red")
         led_default_color = normalize_led_color(raw_default_color) or "red"
         return cls(
+            assistant_device_name=os.environ.get("ASSISTANT_DEVICE_NAME", "pi-voice-terminal"),
+            assistant_device_version=os.environ.get("ASSISTANT_DEVICE_VERSION", "0.2.0"),
+            assistant_runtime_mode=os.environ.get("ASSISTANT_RUNTIME_MODE", "unified_device"),
+            assistant_wake_word_engine=os.environ.get(
+                "ASSISTANT_WAKE_WORD_ENGINE",
+                "auto",
+            ),
+            wake_word_template_dir=os.environ.get(
+                "ASSISTANT_WAKE_WORD_TEMPLATE_DIR",
+                "",
+            ).strip(),
+            wake_word_kws_threshold=max(
+                0.05,
+                min(
+                    0.99,
+                    _read_float_env("ASSISTANT_WAKE_WORD_KWS_THRESHOLD", 0.72),
+                ),
+            ),
+            wake_word_kws_bootstrap_limit=max(
+                1,
+                _read_int_env("ASSISTANT_WAKE_WORD_KWS_BOOTSTRAP_LIMIT", 5),
+            ),
             whisper_base_url=os.environ.get("WHISPER_BASE_URL", "http://127.0.0.1:8081"),
-            openclaw_ws_url=os.environ.get("OPENCLAW_WS_URL", "ws://127.0.0.1:18789"),
-            openclaw_token=token,
+            grok2api_base_url=os.environ.get("GROK2API_BASE_URL")
+            or os.environ.get("OPENCLAW_WS_URL")
+            or "http://127.0.0.1:8000",
+            grok2api_api_key=grok2api_api_key,
+            grok2api_model=os.environ.get("GROK2API_MODEL", "grok-4.20-beta"),
             openclaw_client_state_dir=os.environ.get(
                 "OPENCLAW_CLIENT_STATE_DIR",
                 "/tmp/pi-voice-terminal/openclaw-client",
             ),
-            openclaw_chat_timeout_ms=max(1000, _read_int_env("OPENCLAW_CHAT_TIMEOUT_MS", 18000)),
-            openclaw_idle_after_content_ms=max(
-                100, _read_int_env("OPENCLAW_IDLE_AFTER_CONTENT_MS", 600)
+            grok2api_chat_timeout_ms=max(
+                1000,
+                _read_int_env(
+                    "GROK2API_CHAT_TIMEOUT_MS",
+                    _read_int_env("OPENCLAW_CHAT_TIMEOUT_MS", 18000),
+                ),
+            ),
+            grok2api_idle_after_content_ms=max(
+                100,
+                _read_int_env(
+                    "GROK2API_IDLE_AFTER_CONTENT_MS",
+                    _read_int_env("OPENCLAW_IDLE_AFTER_CONTENT_MS", 600),
+                ),
             ),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
@@ -182,3 +238,19 @@ class EndpointConfig:
                 "ASSISTANT_WAKE_WORD_FOLLOWUP_TIMEOUT_SECONDS", 8
             ),
         )
+
+    @property
+    def openclaw_ws_url(self) -> str:
+        return self.grok2api_base_url
+
+    @property
+    def openclaw_token(self) -> str | None:
+        return self.grok2api_api_key
+
+    @property
+    def openclaw_chat_timeout_ms(self) -> int:
+        return self.grok2api_chat_timeout_ms
+
+    @property
+    def openclaw_idle_after_content_ms(self) -> int:
+        return self.grok2api_idle_after_content_ms

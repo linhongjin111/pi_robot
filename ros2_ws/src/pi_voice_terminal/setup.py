@@ -13,7 +13,7 @@ setup(
         (f"share/{package_name}", ["package.xml"]),
         (f"share/{package_name}/launch", ["launch/assistant.launch.py"]),
     ],
-    install_requires=["setuptools", "gpiozero", "httpx", "websockets"],
+    install_requires=["setuptools", "gpiozero", "httpx", "numpy", "websockets"],
     zip_safe=True,
     maintainer="linalk",
     maintainer_email="3270615962@qq.com",
@@ -22,6 +22,7 @@ setup(
     tests_require=["pytest"],
     entry_points={
         "console_scripts": [
+            "voice_terminal_node = pi_voice_terminal.nodes.voice_terminal_node:main",
             "audio_io_node = pi_voice_terminal.nodes.audio_io_node:main",
             "wake_vad_node = pi_voice_terminal.nodes.wake_vad_node:main",
             "wake_word_node = pi_voice_terminal.nodes.wake_word_node:main",

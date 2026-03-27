@@ -23,6 +23,7 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages \
     cryptography \
     gpiozero \
     httpx \
+    numpy \
     websockets
 
 WORKDIR /workspace

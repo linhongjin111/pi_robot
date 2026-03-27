@@ -13,29 +13,28 @@
 
 ```text
 Mic
- -> audio_io_node
- -> wake_vad_node
- -> session_manager_node
- -> asr_bridge_node
+ -> voice_terminal_node
  -> whisper.cpp (local)
- -> openclaw_bridge_node
- -> OpenClaw Gateway (local)
- -> remote LLM provider
- -> OpenClaw Gateway (local)
- -> action_executor_node
- -> tts_bridge_node
+ -> grok2api (local OpenAI-compatible gateway)
+ -> xAI / Grok upstream
+ -> grok2api (local OpenAI-compatible gateway)
+ -> device-side MCP / local action executor
  -> Piper (local)
  -> playback
  -> Speaker
+
+ROS2 metrics:
+ -> metrics_node
 ```
 
 系统职责划分：
 
-- `ROS2`：本地控制面、状态机、音频流程、技能执行、容错、监控
-- `OpenClaw Gateway`：本地对话编排和技能决策
+- `ROS2`：统一运行时、本地控制面、状态机、容错、监控
+- `grok2api`：本地 OpenAI 兼容网关，负责对接 Grok 上游接口
 - `LLM provider`：远端推理
 - `whisper.cpp`：本地 ASR
 - `Piper`：本地 TTS
+- `Device MCP`：设备侧工具注册与本地外设执行
 
 ## Planned Repository Layout
 
@@ -67,6 +66,11 @@ Mic
 - [x] 常驻唤醒词监听
 - [x] 唤醒后持续监听直到说话结束
 - [x] GPIO RGB LED 本地执行
+- [x] 小智式统一运行时节点
+- [x] 设备侧 MCP 工具注册与 JSON-RPC 入口
+- [x] 增量文本消费与按句边播
+- [x] Whisper / Piper 本地 websocket 流式链路
+- [x] 手动录音入口改为实时端点采集
 - [ ] 舵机实机驱动接线
 
 ## Development
@@ -90,23 +94,33 @@ Mic
    docker compose up --build
    ```
 
-当前仓库已经实现：
+当前默认架构已经实现：
 
 - Compose 和容器骨架
-- ROS2 Python 包结构
+- ROS2 Python 包结构与统一 `voice_terminal_node`
 - 单会话状态机核心
 - `/assistant/capture_audio` 录音服务
 - 轻量本地 VAD 文件裁剪
 - 常驻唤醒词监听与唤醒词后文本直达对话链路
-- 唤醒后会话式持续监听，结束点后再送 ASR/OpenClaw/TTS
+- 唤醒后会话式持续监听，采集窗口内持续送 ASR，结束点后立刻进入 OpenClaw/TTS
 - Whisper / OpenClaw / Piper 桥接客户端
+- 设备侧 MCP 工具层与 `/assistant/mcp_request` / `/assistant/mcp_response`
 - 白名单技能契约，以及 `query_status` / `set_volume` / `set_led(RGB)` 的本地执行
-- 基于 ROS2 topics 的主链路节点入口与 launch 文件
-- Compose 下 `OpenClaw Gateway + DeepSeek` 启动自举
+- 基于 ROS2 topics 的统一主链路入口与 launch 文件
+- Compose 下 `ROS2 + whisper.cpp + Piper` 启动，本地 `OpenClaw Gateway` 作为宿主机或可选容器依赖接入
 
 ## Manual Flow
 
-当前版本已经能走通“本地录音 -> VAD 裁剪 -> ASR -> OpenClaw -> 动作执行 -> TTS WAV 输出”的主链路。
+当前默认启动已经切到：
+
+```text
+voice_terminal_node
+-> metrics_node
+```
+
+旧的 `audio_io_node / wake_vad_node / asr_bridge_node / openclaw_bridge_node / action_executor_node / tts_bridge_node / session_manager_node / wake_word_node` 仍保留在仓库里，方便对照和回退，但不再是默认热路径。
+
+当前版本已经能走通“统一节点录音或唤醒 -> VAD/ASR -> OpenClaw -> MCP/动作执行 -> TTS/播放”的主链路。
 
 如果启用了常驻唤醒词，默认短语是 `小派`。当前流程已经支持两阶段：
 
@@ -118,7 +132,7 @@ Mic 常驻监听
 -> 如果同一句里已经带命令，则去掉唤醒词后直接进入 /assistant/asr_text
 -> 如果只是说了唤醒词，则继续监听后续整句，直到检测到说话结束
 -> 后续整句送入 /assistant/asr_text
--> OpenClaw / TTS 后续链路
+-> grok2api / TTS 后续链路
 ```
 
 如果树莓派已经接好麦克风，可以直接触发一次固定时长录音：
@@ -156,8 +170,12 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 链路输出：
 
 - `/assistant/audio_capture`
+- `/assistant/audio_segment`
+- `/assistant/wake_event`
 - `/assistant/asr_text`
 - `/assistant/dialog_reply`
+- `/assistant/mcp_request`
+- `/assistant/mcp_response`
 - `/assistant/action_result`
 - `/assistant/tts_text`
 - `/assistant/playback_state`
@@ -165,15 +183,19 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 说明：
 
-- `audio_io_node` 当前是固定录音时长模式，不是按键按下/松开模式
-- `wake_vad_node` 当前使用轻量 RMS 阈值裁剪，不含唤醒词
-- `wake_word_node` 当前是“轻量 VAD + Whisper 文本匹配 + 后续整句采集”方案，不是专用唤醒词模型
-- `action_executor_node` 当前已支持本地 `query_status` / `set_volume` / `set_led`
+- `voice_terminal_node` 当前同时负责录音、唤醒词、状态机、ASR、OpenClaw、MCP、本地动作、TTS 和播放控制
+- 唤醒词默认优先走 `template_kws`，即“轻量 VAD 切候选段 + 本地模板 KWS 判定 + 后续整句采集”
+- 模板目录默认在 `logs/wake_word_templates/`；如果目录为空，系统会尝试从已有 `logs/wake_word/*.wav` 中筛出纯唤醒样本自动自举
+- 本地动作执行已收敛到设备侧 MCP 工具层，当前已支持 `query_status` / `set_volume` / `set_led`
 - `set_led` 当前按 RGB LED 接线执行，默认 `Red=GPIO17 / Green=GPIO27 / Blue=GPIO22`
 - `set_led.arguments.color` 是可选字段，支持 `red` / `green` / `blue`
 - `servo_wave` 仍是待接 GPIO 的占位执行
-- `tts_bridge_node` 会把合成音频写到 `logs/tts/`
-- 当前更适合先说唤醒词，再说指令；后续仍可升级到专用 wake word engine
+- 统一节点会把合成音频写到 `logs/tts/`
+- 当前更适合先说唤醒词，再说指令；后续阶段会继续把输入端补齐成 WebRTC VAD + 流式 ASR + barge-in
+- 普通聊天路径现在会增量消费 `OpenClaw` 文本流，并按句子切块后立即走 `Piper` 合成和 `aplay` 播放，不再等整段回复结束后才开口
+- `/assistant/capture_audio` 现在默认是“检测到说话开始后实时采集，遇到尾静音自动收口”，不再固定死等整段录音时长
+- `whisper_local` 现在对外暴露 `POST /inference + WS /ws`，统一节点会在采集窗口内持续推送 PCM，结束时直接拿 final
+- `piper_local` 现在对外暴露 `POST / + WS /ws`，播放路径会优先消费原始 PCM 分片并直接写入 `aplay` stdin
 
 ## GPIO LED Test
 
@@ -227,18 +249,16 @@ AUDIO_CAPTURE_CHANNEL_SELECT=left
 
 ## Provider Config
 
-当前默认远端模型提供方按 `DeepSeek` 准备：
+当前默认 LLM 网关改为本机 `grok2api`：
 
-- 宿主机 `OpenClaw` 使用 `~/.openclaw/.env` 中的 `DEEPSEEK_API_KEY`
-- Compose 里的 `openclaw_gateway` 会在启动时把 `DEEPSEEK_API_KEY` 写入 `state/openclaw/.env`
-- 默认主模型是 `deepseek/deepseek-chat`
+- `ros2_app` 通过 `GROK2API_BASE_URL` 连接本机 `grok2api`
+- 使用 `GROK2API_API_KEY` 或 `GROK2API_API_KEY_FILE` 做 Bearer 认证
+- 默认模型通过 `GROK2API_MODEL` 指定，默认值是 `grok-4.20-beta`
 
 ## Reference Links
 
-- OpenClaw 安装与平台文档：<https://docs.openclaw.ai/install/index>
-- OpenClaw Raspberry Pi：<https://docs.openclaw.ai/install/raspberry-pi>
-- OpenClaw Gateway 协议：<https://docs.openclaw.ai/gateway/protocol>
-- OpenClaw Skills：<https://docs.openclaw.ai/tools/skills>
+- grok2api 项目文档：`../grok2api/readme.md`
+- grok2api 树莓派部署文档：`../grok2api/docs/raspberry-pi-deploy.md`
 - ROS 2 Jazzy on Raspberry Pi：<https://docs.ros.org/en/jazzy/How-To-Guides/Installing-on-Raspberry-Pi.html>
 - whisper.cpp：<https://github.com/ggml-org/whisper.cpp>
 - Piper：<https://github.com/OHF-Voice/piper1-gpl>

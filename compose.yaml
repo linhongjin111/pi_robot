@@ -14,12 +14,12 @@ services:
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-20}
       RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
       WHISPER_BASE_URL: http://127.0.0.1:${WHISPER_PORT:-8081}
-      OPENCLAW_WS_URL: ws://127.0.0.1:${OPENCLAW_PORT:-18789}
-      OPENCLAW_TOKEN: ${OPENCLAW_TOKEN:-}
-      OPENCLAW_TOKEN_FILE: ${OPENCLAW_TOKEN_FILE:-}
-      OPENCLAW_CLIENT_STATE_DIR: ${OPENCLAW_CLIENT_STATE_DIR:-/workspace/state/openclaw-client}
-      OPENCLAW_CHAT_TIMEOUT_MS: ${OPENCLAW_CHAT_TIMEOUT_MS:-18000}
-      OPENCLAW_IDLE_AFTER_CONTENT_MS: ${OPENCLAW_IDLE_AFTER_CONTENT_MS:-600}
+      GROK2API_BASE_URL: ${GROK2API_BASE_URL:-http://127.0.0.1:8000}
+      GROK2API_API_KEY: ${GROK2API_API_KEY:-}
+      GROK2API_API_KEY_FILE: ${GROK2API_API_KEY_FILE:-}
+      GROK2API_MODEL: ${GROK2API_MODEL:-grok-4.20-beta}
+      GROK2API_CHAT_TIMEOUT_MS: ${GROK2API_CHAT_TIMEOUT_MS:-18000}
+      GROK2API_IDLE_AFTER_CONTENT_MS: ${GROK2API_IDLE_AFTER_CONTENT_MS:-600}
       PIPER_BASE_URL: http://127.0.0.1:${PIPER_PORT:-5000}
       ASSISTANT_LOG_DIR: ${ASSISTANT_LOG_DIR:-/workspace/logs}
       ASSISTANT_PLAYBACK_ENABLED: ${ASSISTANT_PLAYBACK_ENABLED:-true}
@@ -45,6 +45,9 @@ services:
       ASSISTANT_WAKE_WORD_ENABLED: ${ASSISTANT_WAKE_WORD_ENABLED:-true}
       ASSISTANT_WAKE_WORD_PHRASE: ${ASSISTANT_WAKE_WORD_PHRASE:-小派}
       ASSISTANT_WAKE_WORD_ALIASES: ${ASSISTANT_WAKE_WORD_ALIASES:-}
+      ASSISTANT_WAKE_WORD_TEMPLATE_DIR: ${ASSISTANT_WAKE_WORD_TEMPLATE_DIR:-}
+      ASSISTANT_WAKE_WORD_KWS_THRESHOLD: ${ASSISTANT_WAKE_WORD_KWS_THRESHOLD:-0.72}
+      ASSISTANT_WAKE_WORD_KWS_BOOTSTRAP_LIMIT: ${ASSISTANT_WAKE_WORD_KWS_BOOTSTRAP_LIMIT:-5}
       ASSISTANT_WAKE_WORD_MIN_CHARS: ${ASSISTANT_WAKE_WORD_MIN_CHARS:-1}
       ASSISTANT_WAKE_WORD_MAX_EDIT_DISTANCE: ${ASSISTANT_WAKE_WORD_MAX_EDIT_DISTANCE:-0}
       ASSISTANT_WAKE_WORD_PLAYBACK_SUPPRESS_MS: ${ASSISTANT_WAKE_WORD_PLAYBACK_SUPPRESS_MS:-2000}
@@ -81,59 +84,16 @@ services:
       - .env
     environment:
       WHISPER_PORT: ${WHISPER_PORT:-8081}
+      WHISPER_INTERNAL_PORT: ${WHISPER_INTERNAL_PORT:-18081}
       WHISPER_MODEL: ${WHISPER_MODEL:-/models/whisper/ggml-base.bin}
       WHISPER_THREADS: ${WHISPER_THREADS:-3}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-zh}
+      WHISPER_STREAM_MIN_AUDIO_MS: ${WHISPER_STREAM_MIN_AUDIO_MS:-640}
+      WHISPER_STREAM_INFER_INTERVAL_MS: ${WHISPER_STREAM_INFER_INTERVAL_MS:-720}
     volumes:
       - ./models/whisper:/models/whisper
       - ./logs:/logs
-    command: >
-      bash -lc "
-      /opt/whisper.cpp/build/bin/whisper-server
-      --host 127.0.0.1
-      --port ${WHISPER_PORT:-8081}
-      --model ${WHISPER_MODEL:-/models/whisper/ggml-base.bin}
-      --threads ${WHISPER_THREADS:-3}
-      --language zh
-      --no-timestamps
-      --suppress-nst
-      --best-of 1
-      --beam-size 1
-      --no-fallback
-      "
-
-  openclaw_gateway:
-    profiles: ["openclaw-container"]
-    build:
-      context: .
-      dockerfile: docker/openclaw_gateway/Dockerfile
-    image: pi-voice-terminal/openclaw_gateway:dev
-    network_mode: host
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      OPENCLAW_HOME: /var/lib/openclaw
-      OPENCLAW_STATE_DIR: /var/lib/openclaw
-      OPENCLAW_PORT: ${OPENCLAW_PORT:-18789}
-      OPENCLAW_BIND: ${OPENCLAW_BIND:-loopback}
-      OPENCLAW_TOKEN: ${OPENCLAW_TOKEN:-}
-      OPENCLAW_PRIMARY_MODEL: ${OPENCLAW_PRIMARY_MODEL:-deepseek/deepseek-chat}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-    volumes:
-      - ./state/openclaw:/var/lib/openclaw
-      - ./skills:/workspace/skills
-      - ./logs:/logs
-    command: >
-      bash -lc "
-      /usr/local/bin/openclaw-bootstrap.sh
-      openclaw gateway run
-      --allow-unconfigured
-      --port ${OPENCLAW_PORT:-18789}
-      --bind ${OPENCLAW_BIND:-loopback}
-      --auth token
-      --token ${OPENCLAW_TOKEN:-replace-me}
-      "
+    command: python /opt/whisper_server.py
 
   piper_local:
     build:
@@ -151,9 +111,4 @@ services:
     volumes:
       - ./models/piper:/models/piper
       - ./logs:/logs
-    command: >
-      python -m piper.http_server
-      -m ${PIPER_VOICE:-zh_CN-huayan-medium}
-      --host 127.0.0.1
-      --port ${PIPER_PORT:-5000}
-      --data-dir ${PIPER_DATA_DIR:-/models/piper}
+    command: python /opt/piper_server.py
