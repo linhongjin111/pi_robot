@@ -88,6 +88,7 @@ class EndpointConfig:
     openclaw_client_state_dir: str
     grok2api_chat_timeout_ms: int
     grok2api_idle_after_content_ms: int
+    asr_require_streaming: bool
     piper_base_url: str
     assistant_log_dir: str
     playback_enabled: bool
@@ -183,6 +184,7 @@ class EndpointConfig:
                     _read_int_env("OPENCLAW_IDLE_AFTER_CONTENT_MS", 600),
                 ),
             ),
+            asr_require_streaming=_read_bool_env("ASSISTANT_ASR_REQUIRE_STREAMING", True),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
             playback_enabled=_read_bool_env("ASSISTANT_PLAYBACK_ENABLED", True),

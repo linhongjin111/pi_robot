@@ -46,6 +46,7 @@ from ..core.envelopes import (
     now_ms,
 )
 from ..core.kws import TemplateWakeWordEngine, bootstrap_wake_word_templates
+from ..core.live_asr import StreamingAsrSession, finalize_timeout_seconds
 from ..core.mcp import DeviceMcpServer
 from ..core.skills import LocalActionExecutor
 from ..core.streaming import ReplyTextChunker
@@ -1475,9 +1476,7 @@ class VoiceTerminalNode(Node):
         result_text = ""
         partial_text = ""
         result_language = None if language == "auto" else language
-        stream_context = None
-        stream_session = None
-        stream_error: str | None = None
+        stream_session: StreamingAsrSession | None = None
 
         if stream is None:
             command = build_arecord_stream_command(
@@ -1498,35 +1497,37 @@ class VoiceTerminalNode(Node):
                 raise RuntimeError("audio capture stream stdout unavailable")
 
             try:
-                stream_context = self._whisper.stream_transcribe(
+                stream_session = StreamingAsrSession(
+                    whisper=self._whisper,
                     language=language,
                     sample_rate_hz=self._config.audio_sample_rate_hz,
                     channels=self._config.audio_channels,
+                    require_streaming=self._config.asr_require_streaming,
                 )
-                stream_session = stream_context.__enter__()
+                stream_session.open()
             except Exception as exc:
-                stream_error = str(exc)
-                self.get_logger().warning(f"streaming ASR unavailable for {session_id}: {exc}")
+                self.get_logger().error(f"streaming ASR unavailable for {session_id}: {exc}")
+                raise
 
             def on_window(window: bytes) -> None:
-                nonlocal partial_text, result_text, result_language, stream_error
-                if stream_session is None or stream_error is not None:
+                nonlocal partial_text, result_text, result_language
+                if stream_session is None:
                     return
                 try:
                     stream_session.send_audio(window)
-                    for event in stream_session.drain_events(timeout_s=0.0):
-                        if event.language:
-                            result_language = event.language
-                        if event.kind == "partial" and event.text and event.text != partial_text:
-                            partial_text = event.text
-                            self.get_logger().debug(
-                                f"streaming ASR partial session_id={session_id} text={event.text!r}"
-                            )
-                        elif event.kind == "final" and event.text:
-                            result_text = event.text
+                    current = stream_session.poll(timeout_s=0.0)
+                    if current.language:
+                        result_language = current.language
+                    if current.partial_text and current.partial_text != partial_text:
+                        partial_text = current.partial_text
+                        self.get_logger().debug(
+                            f"streaming ASR partial session_id={session_id} text={current.partial_text!r}"
+                        )
+                    if current.text:
+                        result_text = current.text
                 except Exception as exc:
-                    stream_error = str(exc)
                     self.get_logger().warning(f"streaming ASR stream dropped for {session_id}: {exc}")
+                    raise
 
             pcm_bytes = self._read_next_voice_segment_streaming(
                 stream,
@@ -1546,20 +1547,18 @@ class VoiceTerminalNode(Node):
                 channels=self._config.audio_channels,
             )
 
-            if stream_session is not None and stream_error is None:
-                try:
-                    for event in stream_session.finish(
-                        timeout_s=max(5.0, min(20.0, float(timeout_s or 10) + 4.0))
-                    ):
-                        if event.language:
-                            result_language = event.language
-                        if event.kind == "partial" and event.text and event.text != partial_text:
-                            partial_text = event.text
-                        elif event.kind == "final" and event.text:
-                            result_text = event.text
-                except Exception as exc:
-                    stream_error = str(exc)
-                    self.get_logger().warning(f"streaming ASR finalize failed for {session_id}: {exc}")
+            finalized = (
+                stream_session.finish(timeout_s=finalize_timeout_seconds(capture_timeout_s=timeout_s))
+                if stream_session is not None
+                else None
+            )
+            if finalized is not None:
+                if finalized.language:
+                    result_language = finalized.language
+                if finalized.partial_text and finalized.partial_text != partial_text:
+                    partial_text = finalized.partial_text
+                if finalized.text:
+                    result_text = finalized.text
 
             if result_text.strip():
                 return (
@@ -1567,20 +1566,13 @@ class VoiceTerminalNode(Node):
                     int((monotonic() - started) * 1000),
                     result_text.strip(),
                     result_language,
-                    None,
+                    finalized.error if finalized is not None and finalized.error else None,
                 )
 
-            transcription = self._whisper.transcribe_file(str(output_path), language=language)
-            return (
-                output_path,
-                int((monotonic() - started) * 1000),
-                transcription.text.strip(),
-                transcription.language or result_language,
-                None,
-            )
+            raise RuntimeError("streaming ASR completed without final or partial text")
         finally:
-            if stream_context is not None:
-                stream_context.__exit__(None, None, None)
+            if stream_session is not None:
+                stream_session.close()
             if process is not None:
                 process.terminate()
                 try:
