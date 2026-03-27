@@ -21,10 +21,10 @@ from ..core.audio import (
     build_arecord_raw_capture_command,
     build_arecord_stream_command,
     convert_pcm_to_s16_mono,
-    pcm_rms,
     trim_wav_file,
     write_pcm_wav,
 )
+from ..core.audio_frontend import AudioFrontendProcessor
 from ..core.clients import (
     OpenClawGatewayClient,
     PiperHttpClient,
@@ -49,6 +49,7 @@ from ..core.kws import TemplateWakeWordEngine, bootstrap_wake_word_templates
 from ..core.mcp import DeviceMcpServer
 from ..core.skills import LocalActionExecutor
 from ..core.streaming import ReplyTextChunker
+from ..core.vad import VadFactoryConfig, build_voice_activity_detector
 from ..core.state_machine import (
     AssistantState,
     InvalidTransitionError,
@@ -174,6 +175,21 @@ class VoiceTerminalNode(Node):
             1,
             self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms,
         )
+        self._audio_frontend = AudioFrontendProcessor(
+            sample_rate_hz=self._config.audio_sample_rate_hz,
+            frame_ms=self._config.vad_frame_ms,
+            noise_suppression_enabled=self._config.noise_suppression_enabled,
+            noise_suppression_strength=self._config.noise_suppression_strength,
+        )
+        self._voice_activity_detector, self._active_vad_engine = build_voice_activity_detector(
+            VadFactoryConfig(
+                engine=self._config.assistant_vad_engine,
+                sample_rate_hz=self._config.audio_sample_rate_hz,
+                frame_ms=self._config.vad_frame_ms,
+                rms_threshold=self._config.vad_rms_threshold,
+                webrtc_mode=self._config.webrtc_vad_mode,
+            )
+        )
         self._wake_word_detector: TemplateWakeWordEngine | None = None
         self._active_wake_word_engine = self._initialize_wake_word_engine()
 
@@ -191,6 +207,7 @@ class VoiceTerminalNode(Node):
             f"device_name={self._config.assistant_device_name} "
             f"wake_word_enabled={self._config.wake_word_enabled} "
             f"wake_engine={self._active_wake_word_engine} "
+            f"vad_engine={self._active_vad_engine} "
             f"openclaw={self._config.openclaw_ws_url} "
             f"whisper={self._config.whisper_base_url} "
             f"piper={self._config.piper_base_url}"
@@ -268,6 +285,7 @@ class VoiceTerminalNode(Node):
             "runtime_mode": self._config.assistant_runtime_mode,
             "wake_word_enabled": self._config.wake_word_enabled,
             "wake_word_engine": self._active_wake_word_engine,
+            "vad_engine": self._active_vad_engine,
             "playback_active": self._playback_active,
             "session_busy": self._session_lock.locked(),
             "device": device_status_payload,
@@ -1389,6 +1407,7 @@ class VoiceTerminalNode(Node):
                 output_sample_rate_hz=self._config.audio_sample_rate_hz,
                 channel_select=self._config.audio_capture_channel_select,
             )
+            processed_window = self._audio_frontend.process_window(converted_window)
             if self._wake_detection_suppressed():
                 prebuffer.clear()
                 current = []
@@ -1396,11 +1415,11 @@ class VoiceTerminalNode(Node):
                 trailing_silence = 0
                 continue
 
-            is_voiced = pcm_rms(converted_window) >= self._config.vad_rms_threshold
+            is_voiced = self._voice_activity_detector.is_speech(processed_window)
             if current:
-                current.append(converted_window)
+                current.append(processed_window)
                 if on_window is not None:
-                    on_window(converted_window)
+                    on_window(processed_window)
                 if is_voiced:
                     voiced_windows += 1
                     trailing_silence = 0
@@ -1429,7 +1448,7 @@ class VoiceTerminalNode(Node):
                     )
                     return b"".join(current[:keep_count])
             else:
-                prebuffer.append(converted_window)
+                prebuffer.append(processed_window)
                 if is_voiced:
                     current = list(prebuffer)
                     if on_window is not None:

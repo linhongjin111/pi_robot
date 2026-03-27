@@ -24,6 +24,7 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages \
     gpiozero \
     httpx \
     numpy \
+    webrtcvad-wheels \
     websockets
 
 WORKDIR /workspace

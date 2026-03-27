@@ -185,13 +185,14 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 - `voice_terminal_node` 当前同时负责录音、唤醒词、状态机、ASR、OpenClaw、MCP、本地动作、TTS 和播放控制
 - 唤醒词默认优先走 `template_kws`，即“轻量 VAD 切候选段 + 本地模板 KWS 判定 + 后续整句采集”
+- 候选段切分和会话期端点默认使用 `WebRTC VAD`，并在 VAD 前做一层本地频谱降噪
 - 模板目录默认在 `logs/wake_word_templates/`；如果目录为空，系统会尝试从已有 `logs/wake_word/*.wav` 中筛出纯唤醒样本自动自举
 - 本地动作执行已收敛到设备侧 MCP 工具层，当前已支持 `query_status` / `set_volume` / `set_led`
 - `set_led` 当前按 RGB LED 接线执行，默认 `Red=GPIO17 / Green=GPIO27 / Blue=GPIO22`
 - `set_led.arguments.color` 是可选字段，支持 `red` / `green` / `blue`
 - `servo_wave` 仍是待接 GPIO 的占位执行
 - 统一节点会把合成音频写到 `logs/tts/`
-- 当前更适合先说唤醒词，再说指令；后续阶段会继续把输入端补齐成 WebRTC VAD + 流式 ASR + barge-in
+- 当前更适合先说唤醒词，再说指令；后续阶段会继续把输入端补齐成全流式 ASR 和 barge-in
 - 普通聊天路径现在会增量消费 `OpenClaw` 文本流，并按句子切块后立即走 `Piper` 合成和 `aplay` 播放，不再等整段回复结束后才开口
 - `/assistant/capture_audio` 现在默认是“检测到说话开始后实时采集，遇到尾静音自动收口”，不再固定死等整段录音时长
 - `whisper_local` 现在对外暴露 `POST /inference + WS /ws`，统一节点会在采集窗口内持续推送 PCM，结束时直接拿 final

@@ -100,6 +100,10 @@ class EndpointConfig:
     audio_capture_seconds: int
     audio_sample_rate_hz: int
     audio_channels: int
+    assistant_vad_engine: str
+    webrtc_vad_mode: int
+    noise_suppression_enabled: bool
+    noise_suppression_strength: float
     vad_frame_ms: int
     vad_rms_threshold: int
     vad_preroll_ms: int
@@ -202,7 +206,16 @@ class EndpointConfig:
             audio_capture_seconds=_read_int_env("AUDIO_CAPTURE_SECONDS", 6),
             audio_sample_rate_hz=_read_int_env("AUDIO_SAMPLE_RATE_HZ", 16000),
             audio_channels=_read_int_env("AUDIO_CHANNELS", 1),
-            vad_frame_ms=_read_int_env("VAD_FRAME_MS", 32),
+            assistant_vad_engine=os.environ.get("ASSISTANT_VAD_ENGINE", "webrtc"),
+            webrtc_vad_mode=max(0, min(3, _read_int_env("ASSISTANT_WEBRTC_VAD_MODE", 2))),
+            noise_suppression_enabled=_read_bool_env(
+                "ASSISTANT_NOISE_SUPPRESSION_ENABLED", True
+            ),
+            noise_suppression_strength=max(
+                0.0,
+                min(1.0, _read_float_env("ASSISTANT_NOISE_SUPPRESSION_STRENGTH", 0.65)),
+            ),
+            vad_frame_ms=_read_int_env("VAD_FRAME_MS", 20),
             vad_rms_threshold=_read_int_env("VAD_RMS_THRESHOLD", 450),
             vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
             vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
