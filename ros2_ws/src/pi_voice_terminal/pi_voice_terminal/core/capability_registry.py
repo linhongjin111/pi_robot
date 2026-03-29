@@ -221,6 +221,9 @@ class CapabilityRegistry:
     def list_function_capabilities(self) -> list[CapabilityDefinition]:
         return [capability for capability in self._capabilities if capability.legacy_action_name]
 
+    def list_function_tools(self) -> list[dict[str, Any]]:
+        return [capability.to_function_tool() for capability in self.list_function_capabilities()]
+
     def normalize_capability_arguments(
         self, capability_name: str, arguments: dict[str, Any]
     ) -> tuple[CapabilityDefinition, dict[str, Any]]:

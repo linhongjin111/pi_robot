@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..core.capability_registry import default_capability_registry
 from ..core.clients import OpenClawGatewayClient
 from ..core.config import EndpointConfig
 from .base import ChatConnector
@@ -9,6 +10,7 @@ from .openclaw_ws import OpenClawWsConnector
 
 def build_chat_connectors(config: EndpointConfig) -> tuple[ChatConnector, ...]:
     connectors: list[ChatConnector] = []
+    function_tools = default_capability_registry().list_function_tools()
 
     openai_http_url = config.openai_http_base_url.strip()
     if openai_http_url.startswith(("http://", "https://")):
@@ -20,6 +22,7 @@ def build_chat_connectors(config: EndpointConfig) -> tuple[ChatConnector, ...]:
                     state_dir=config.openclaw_client_state_dir,
                     idle_after_content_ms=config.openclaw_idle_after_content_ms,
                     client_version=config.assistant_device_version,
+                    function_tools=function_tools,
                 ),
                 connector_name="openai_http",
             )
@@ -66,6 +69,7 @@ def build_chat_connectors(config: EndpointConfig) -> tuple[ChatConnector, ...]:
                     state_dir=config.openclaw_client_state_dir,
                     idle_after_content_ms=config.openclaw_idle_after_content_ms,
                     client_version=config.assistant_device_version,
+                    function_tools=function_tools,
                 ),
                 connector_name="openai_http",
             ),

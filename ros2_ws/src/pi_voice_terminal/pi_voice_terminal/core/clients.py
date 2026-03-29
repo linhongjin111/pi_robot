@@ -15,6 +15,7 @@ import httpx
 from websockets.sync.client import connect as ws_connect
 
 from .contracts import SkillAction
+from .capability_registry import default_capability_registry
 from .device_auth import (
     build_device_auth_payload_v3,
     load_device_auth_token,
@@ -739,6 +740,8 @@ class OpenClawGatewayClient:
         timeout_s: float = 45.0,
         idle_after_content_ms: int = 600,
         client_version: str = "0.1.0",
+        function_tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
     ) -> None:
         self._url = url
         self._token = token
@@ -753,6 +756,17 @@ class OpenClawGatewayClient:
             os.environ.get("GROK2API_MODEL", _DEFAULT_GROK2API_MODEL).strip()
             or _DEFAULT_GROK2API_MODEL
         )
+        effective_function_tools = (
+            function_tools
+            if function_tools is not None
+            else default_capability_registry().list_function_tools()
+        )
+        self._function_tools = [
+            json.loads(json.dumps(tool, ensure_ascii=False))
+            for tool in effective_function_tools
+            if isinstance(tool, dict)
+        ]
+        self._tool_choice = tool_choice
         self._http_client = (
             httpx.Client(base_url=self._url.rstrip("/"), timeout=None) if self._http_mode else None
         )
@@ -1307,7 +1321,7 @@ class OpenClawGatewayClient:
         }
 
     def _build_http_chat_payload(self, *, message: str, stream: bool) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "model": self._grok2api_model,
             "messages": [
                 # Use the widely supported system role for OpenAI-compatible HTTP backends.
@@ -1317,6 +1331,12 @@ class OpenClawGatewayClient:
             "stream": stream,
             "reasoning_effort": "none",
         }
+        if self._function_tools:
+            payload["tools"] = [
+                json.loads(json.dumps(tool, ensure_ascii=False)) for tool in self._function_tools
+            ]
+            payload["tool_choice"] = self._tool_choice or "auto"
+        return payload
 
     def _raise_for_http_status(self, response: httpx.Response) -> None:
         if response.is_success:

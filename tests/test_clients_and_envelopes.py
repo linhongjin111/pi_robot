@@ -500,6 +500,8 @@ def test_send_chat_uses_grok2api_http_when_configured(monkeypatch) -> None:
     assert fake_client.calls[0]["headers"]["Authorization"] == "Bearer api-key"
     assert fake_client.calls[0]["json"]["model"] == "grok-4.20-beta"
     assert fake_client.calls[0]["json"]["messages"][0]["role"] == "system"
+    assert fake_client.calls[0]["json"]["tools"][0]["function"]["name"] == "query_status"
+    assert fake_client.calls[0]["json"]["tool_choice"] == "auto"
     assert fake_client.calls[0]["json"]["stream"] is False
 
 
@@ -558,6 +560,8 @@ def test_stream_chat_uses_grok2api_sse_when_configured(monkeypatch) -> None:
     assert fake_client.calls[0]["path"] == "/v1/chat/completions"
     assert fake_client.calls[0]["json"]["model"] == "grok-4.20-beta"
     assert fake_client.calls[0]["json"]["messages"][0]["role"] == "system"
+    assert fake_client.calls[0]["json"]["tools"][0]["function"]["name"] == "query_status"
+    assert fake_client.calls[0]["json"]["tool_choice"] == "auto"
     assert fake_client.calls[0]["json"]["stream"] is True
 
 

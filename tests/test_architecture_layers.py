@@ -35,6 +35,12 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "self.light.set_color",
         "self.servo.wave",
     ]
+    assert [tool["function"]["name"] for tool in registry.list_function_tools()] == [
+        "query_status",
+        "set_volume",
+        "set_led",
+        "servo_wave",
+    ]
 
     capability, normalized_arguments = registry.normalize_mcp_arguments(
         "self.audio_speaker.set_volume",

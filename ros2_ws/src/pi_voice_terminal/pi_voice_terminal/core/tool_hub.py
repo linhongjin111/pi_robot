@@ -80,7 +80,7 @@ class ToolHub:
         return [capability.to_mcp_descriptor() for capability in self._registry.list_mcp_capabilities()]
 
     def list_function_tools(self) -> list[dict[str, Any]]:
-        return [capability.to_function_tool() for capability in self._registry.list_function_capabilities()]
+        return self._registry.list_function_tools()
 
     def get_device_status_payload(self) -> dict[str, Any]:
         receipt = self.execute_skill_action(SkillAction(name="query_status", arguments={}))
