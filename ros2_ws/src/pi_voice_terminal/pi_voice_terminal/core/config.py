@@ -102,6 +102,9 @@ class EndpointConfig:
     llm_retry_attempts: int
     llm_circuit_breaker_threshold: int
     llm_circuit_breaker_cooldown_seconds: int
+    llm_enable_mcp_connector: bool
+    llm_enable_mqtt_connector: bool
+    llm_enable_serial_rpc_connector: bool
     asr_require_streaming: bool
     piper_base_url: str
     assistant_log_dir: str
@@ -130,6 +133,19 @@ class EndpointConfig:
     led_default_color: str
     led_active_high: bool
     allowed_permission_scopes: tuple[str, ...]
+    mcp_chat_enabled: bool
+    mqtt_bridge_enabled: bool
+    mqtt_broker_host: str
+    mqtt_broker_port: int
+    mqtt_username: str | None
+    mqtt_password: str | None
+    mqtt_request_topic: str
+    mqtt_response_topic: str
+    mqtt_keepalive_seconds: int
+    serial_rpc_bridge_enabled: bool
+    serial_rpc_port: str
+    serial_rpc_baudrate: int
+    serial_rpc_read_timeout_ms: int
     wake_word_enabled: bool
     wake_word_phrase: str
     wake_word_aliases: tuple[str, ...]
@@ -263,6 +279,12 @@ class EndpointConfig:
                 1,
                 _read_int_env("ASSISTANT_LLM_CIRCUIT_BREAKER_COOLDOWN_SECONDS", 30),
             ),
+            llm_enable_mcp_connector=_read_bool_env("ASSISTANT_LLM_ENABLE_MCP_CONNECTOR", False),
+            llm_enable_mqtt_connector=_read_bool_env("ASSISTANT_LLM_ENABLE_MQTT_CONNECTOR", False),
+            llm_enable_serial_rpc_connector=_read_bool_env(
+                "ASSISTANT_LLM_ENABLE_SERIAL_RPC_CONNECTOR",
+                False,
+            ),
             asr_require_streaming=_read_bool_env("ASSISTANT_ASR_REQUIRE_STREAMING", True),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
@@ -311,6 +333,33 @@ class EndpointConfig:
             led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
             allowed_permission_scopes=_read_csv_env("ASSISTANT_ALLOWED_PERMISSION_SCOPES")
             or ("*",),
+            mcp_chat_enabled=_read_bool_env("ASSISTANT_MCP_CHAT_ENABLED", True),
+            mqtt_bridge_enabled=_read_bool_env("ASSISTANT_MQTT_BRIDGE_ENABLED", False),
+            mqtt_broker_host=os.environ.get("ASSISTANT_MQTT_BROKER_HOST", "").strip(),
+            mqtt_broker_port=max(1, _read_int_env("ASSISTANT_MQTT_BROKER_PORT", 1883)),
+            mqtt_username=os.environ.get("ASSISTANT_MQTT_USERNAME", "").strip() or None,
+            mqtt_password=(
+                os.environ.get("ASSISTANT_MQTT_PASSWORD")
+                or _read_optional_text_file(os.environ.get("ASSISTANT_MQTT_PASSWORD_FILE"))
+            ),
+            mqtt_request_topic=os.environ.get(
+                "ASSISTANT_MQTT_REQUEST_TOPIC",
+                "assistant/chat/request",
+            ).strip()
+            or "assistant/chat/request",
+            mqtt_response_topic=os.environ.get(
+                "ASSISTANT_MQTT_RESPONSE_TOPIC",
+                "assistant/chat/response",
+            ).strip()
+            or "assistant/chat/response",
+            mqtt_keepalive_seconds=max(1, _read_int_env("ASSISTANT_MQTT_KEEPALIVE_SECONDS", 30)),
+            serial_rpc_bridge_enabled=_read_bool_env("ASSISTANT_SERIAL_RPC_BRIDGE_ENABLED", False),
+            serial_rpc_port=os.environ.get("ASSISTANT_SERIAL_RPC_PORT", "").strip(),
+            serial_rpc_baudrate=max(1200, _read_int_env("ASSISTANT_SERIAL_RPC_BAUDRATE", 115200)),
+            serial_rpc_read_timeout_ms=max(
+                50,
+                _read_int_env("ASSISTANT_SERIAL_RPC_READ_TIMEOUT_MS", 1000),
+            ),
             wake_word_enabled=_read_bool_env("ASSISTANT_WAKE_WORD_ENABLED", False),
             wake_word_phrase=os.environ.get("ASSISTANT_WAKE_WORD_PHRASE", "小派你好").strip()
             or "小派你好",

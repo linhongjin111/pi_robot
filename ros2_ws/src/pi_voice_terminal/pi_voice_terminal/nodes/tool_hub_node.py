@@ -11,11 +11,13 @@ from ._ros import Node, rclpy, require_rclpy
 from ..adapters.servo_adapter import PlaceholderServoAdapter
 from ..adapters.system_adapter import SystemControlAdapter
 from ..boards.rpi4_voice_hat import Rpi4VoiceHatBoardProfile
+from ..core.bridge_service import AssistantChatBridgeService
 from ..core.capability_registry import default_capability_registry
 from ..core.envelopes import ActionResultEnvelope, ToolCallEnvelope, now_ms
 from ..core.mcp import DeviceMcpServer
 from ..core.skills import build_lazy_gpiozero_rgb_led
 from ..core.tool_hub import ToolHub
+from ..protocols.factory import build_remote_provider_connectors
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
     ASSISTANT_MCP_REQUEST_TOPIC,
@@ -56,10 +58,21 @@ class ToolHubNode(Node):
                 Path(self._config.assistant_log_dir) / "tool_hub_audit.jsonl"
             ),
         )
+        self._chat_bridge_service: AssistantChatBridgeService | None = None
+        if self._config.mcp_chat_enabled:
+            try:
+                self._chat_bridge_service = AssistantChatBridgeService(
+                    self._config,
+                    connectors=build_remote_provider_connectors(self._config),
+                )
+                self.get_logger().info("MCP assistant.chat bridge enabled")
+            except Exception as exc:
+                self.get_logger().warning(f"MCP assistant.chat bridge disabled: {exc}")
         self._mcp_server = DeviceMcpServer(
             tool_hub=self._tool_hub,
             server_name=self._config.assistant_device_name,
             server_version=self._config.assistant_device_version,
+            chat_handler=self._handle_mcp_chat if self._chat_bridge_service is not None else None,
         )
         self._action_result_publisher = self.create_publisher(String, ASSISTANT_ACTION_RESULT_TOPIC, 10)
         self._mcp_response_publisher = self.create_publisher(String, ASSISTANT_MCP_RESPONSE_TOPIC, 10)
@@ -125,6 +138,27 @@ class ToolHubNode(Node):
         self._mcp_response_publisher.publish(
             String(data=json.dumps(response_payload, ensure_ascii=False))
         )
+
+    def _handle_mcp_chat(self, arguments: dict[str, object]) -> dict[str, object]:
+        if self._chat_bridge_service is None:
+            raise RuntimeError("assistant.chat bridge is not available")
+        session_key = str(arguments.get("session_key", "")).strip()
+        message = str(arguments.get("message", "")).strip()
+        if not session_key:
+            raise ValueError("assistant.chat requires session_key")
+        if not message:
+            raise ValueError("assistant.chat requires message")
+        timeout_ms = int(arguments.get("timeout_ms", self._config.openclaw_chat_timeout_ms))
+        idle_after_content_ms = int(
+            arguments.get("idle_after_content_ms", self._config.openclaw_idle_after_content_ms)
+        )
+        result = self._chat_bridge_service.complete_chat(
+            session_key=session_key,
+            message=message,
+            timeout_ms=max(1, timeout_ms),
+            idle_after_content_ms=max(1, idle_after_content_ms),
+        )
+        return result.to_payload()
 
     def _handle_query_status(
         self, request: Trigger.Request, response: Trigger.Response

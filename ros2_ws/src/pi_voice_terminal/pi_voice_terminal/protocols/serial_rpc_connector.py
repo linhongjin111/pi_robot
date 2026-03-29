@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from threading import Lock
+from threading import Event, Thread
 from typing import Any, Callable, Iterator, Protocol
 from uuid import uuid4
 
@@ -25,6 +27,143 @@ class CallbackSerialRpcTransport:
 
     def call(self, *, method: str, params: dict[str, Any], timeout_ms: int) -> dict[str, Any]:
         return self._handler(method, params, timeout_ms)
+
+
+class SerialJsonRpcTransport:
+    def __init__(
+        self,
+        *,
+        port: str,
+        baudrate: int,
+        read_timeout_ms: int = 1000,
+    ) -> None:
+        try:
+            import serial  # type: ignore[import-not-found]
+        except ImportError as exc:  # pragma: no cover - depends on optional runtime package.
+            raise RuntimeError("pyserial is required for serial RPC runtime transport") from exc
+
+        self._lock = Lock()
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._closed = Event()
+        self._serial = serial.Serial(
+            port=port,
+            baudrate=baudrate,
+            timeout=max(0.05, read_timeout_ms / 1000),
+            write_timeout=max(0.05, read_timeout_ms / 1000),
+        )
+        self._reader = Thread(target=self._read_loop, name="serial-rpc-client", daemon=True)
+        self._reader.start()
+
+    def call(self, *, method: str, params: dict[str, Any], timeout_ms: int) -> dict[str, Any]:
+        request_id = params.get("id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise ValueError("Serial RPC params require string id")
+        event = Event()
+        with self._lock:
+            self._pending[request_id] = {"event": event, "response": None}
+        self._serial.write(
+            (json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=False) + "\n").encode(
+                "utf-8"
+            )
+        )
+        if not event.wait(max(0.001, timeout_ms / 1000)):
+            with self._lock:
+                self._pending.pop(request_id, None)
+            raise TimeoutError(f"Timed out waiting for serial RPC response {request_id}")
+        with self._lock:
+            entry = self._pending.pop(request_id, None)
+        if entry is None or not isinstance(entry.get("response"), dict):
+            raise RuntimeError(f"Serial RPC response {request_id} was lost")
+        return entry["response"]
+
+    def close(self) -> None:
+        self._closed.set()
+        self._reader.join(timeout=1.0)
+        self._serial.close()
+
+    def _read_loop(self) -> None:  # pragma: no cover - exercised through runtime bridge wiring.
+        while not self._closed.is_set():
+            try:
+                raw_line = self._serial.readline()
+            except Exception:
+                if self._closed.is_set():
+                    return
+                continue
+            if not raw_line:
+                continue
+            try:
+                payload = json.loads(raw_line.decode("utf-8").strip())
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            response_id = payload.get("id")
+            if not isinstance(response_id, str):
+                continue
+            with self._lock:
+                entry = self._pending.get(response_id)
+                if entry is None:
+                    continue
+                entry["response"] = payload
+                event = entry.get("event")
+            if isinstance(event, Event):
+                event.set()
+
+
+class SerialRpcBridgeServer:
+    def __init__(
+        self,
+        *,
+        port: str,
+        baudrate: int,
+        read_timeout_ms: int,
+        handler: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        try:
+            import serial  # type: ignore[import-not-found]
+        except ImportError as exc:  # pragma: no cover - depends on optional runtime package.
+            raise RuntimeError("pyserial is required for serial RPC runtime bridge") from exc
+
+        self._handler = handler
+        self._closed = Event()
+        self._serial = serial.Serial(
+            port=port,
+            baudrate=baudrate,
+            timeout=max(0.05, read_timeout_ms / 1000),
+            write_timeout=max(0.05, read_timeout_ms / 1000),
+        )
+        self._reader = Thread(target=self._read_loop, name="serial-rpc-bridge", daemon=True)
+        self._reader.start()
+
+    def close(self) -> None:
+        self._closed.set()
+        self._reader.join(timeout=1.0)
+        self._serial.close()
+
+    def _read_loop(self) -> None:  # pragma: no cover - exercised through runtime bridge wiring.
+        while not self._closed.is_set():
+            try:
+                raw_line = self._serial.readline()
+            except Exception:
+                if self._closed.is_set():
+                    return
+                continue
+            if not raw_line:
+                continue
+            try:
+                request = json.loads(raw_line.decode("utf-8").strip())
+                if not isinstance(request, dict):
+                    raise ValueError("Serial RPC request must be a JSON object")
+                response = self._handler(request)
+            except Exception as exc:
+                response = {
+                    "id": None,
+                    "ok": False,
+                    "error_code": ConnectorErrorCode.REMOTE_FAILURE.value,
+                    "message": str(exc),
+                    "retryable": False,
+                }
+            self._serial.write((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 class SerialRpcConnector(ChatConnector):

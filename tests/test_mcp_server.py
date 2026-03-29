@@ -126,3 +126,32 @@ def test_call_tool_rejects_unknown_tool_name() -> None:
 
     with pytest.raises(ValueError, match="Unknown MCP tool"):
         server.call_tool("self.unknown", {})
+
+
+def test_device_mcp_server_can_expose_assistant_chat_tool() -> None:
+    server = DeviceMcpServer(
+        FakeExecutor(),
+        chat_handler=lambda arguments: {
+            "reply_text": f"收到：{arguments['message']}",
+            "actions": [{"name": "query_status", "arguments": {}}],
+            "provider": "openai_http",
+        },
+    )
+
+    tools = server.list_tools()
+    response = server.handle_jsonrpc_payload(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "assistant.chat",
+                "arguments": {"session_key": "assistant:s1", "message": "你好"},
+            },
+        }
+    )
+
+    assert tools[0]["name"] == "assistant.chat"
+    assert response["result"]["isError"] is False
+    assert response["result"]["structuredContent"]["reply_text"] == "收到：你好"
+    assert response["result"]["structuredContent"]["provider"] == "openai_http"

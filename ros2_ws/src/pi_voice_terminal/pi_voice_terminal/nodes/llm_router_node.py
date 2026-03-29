@@ -24,7 +24,7 @@ class LlmRouterNode(Node):
         super().__init__("llm_router_node")
         self._config = EndpointConfig.from_env()
         self._router = LLMRouter(
-            build_chat_connectors(self._config),
+            build_chat_connectors(self._config, ros_node=self),
             local_intent=None,
             enable_fast_path=False,
             retry_attempts=self._config.llm_retry_attempts,

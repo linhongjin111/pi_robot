@@ -43,6 +43,18 @@ _DEFAULT_RUNTIME_NODE_SPECS = (
         class_name="ToolHubNode",
     ),
     RuntimeNodeSpec(
+        node_name="mqtt_bridge_node",
+        executable="mqtt_bridge_node",
+        module="pi_voice_terminal.nodes.mqtt_bridge_node",
+        class_name="MqttBridgeNode",
+    ),
+    RuntimeNodeSpec(
+        node_name="serial_rpc_bridge_node",
+        executable="serial_rpc_bridge_node",
+        module="pi_voice_terminal.nodes.serial_rpc_bridge_node",
+        class_name="SerialRpcBridgeNode",
+    ),
+    RuntimeNodeSpec(
         node_name="tts_bridge_node",
         executable="tts_bridge_node",
         module="pi_voice_terminal.nodes.tts_bridge_node",

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from threading import Event, Lock
 from typing import Any, Callable, Iterator, Protocol
 from uuid import uuid4
 
@@ -24,6 +26,139 @@ class CallbackMqttTransport:
 
     def request(self, *, topic: str, payload: dict[str, Any], timeout_ms: int) -> dict[str, Any]:
         return self._handler(topic, payload, timeout_ms)
+
+
+class PahoMqttTransport:
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        response_topic: str,
+        username: str | None = None,
+        password: str | None = None,
+        client_id: str | None = None,
+        keepalive_seconds: int = 30,
+    ) -> None:
+        try:
+            import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
+        except ImportError as exc:  # pragma: no cover - depends on optional runtime package.
+            raise RuntimeError("paho-mqtt is required for MQTT runtime transport") from exc
+
+        self._response_topic = response_topic
+        self._lock = Lock()
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._client = mqtt.Client(client_id=client_id or f"pi-voice-terminal-{uuid4().hex[:8]}")
+        if username or password:
+            self._client.username_pw_set(username=username, password=password)
+        self._client.on_message = self._on_message
+        self._client.connect(host, port, keepalive_seconds)
+        self._client.subscribe(self._response_topic)
+        self._client.loop_start()
+
+    def request(self, *, topic: str, payload: dict[str, Any], timeout_ms: int) -> dict[str, Any]:
+        request_id = payload.get("id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise ValueError("MQTT request payload requires string id")
+        event = Event()
+        with self._lock:
+            self._pending[request_id] = {"event": event, "response": None}
+        publish_payload = dict(payload)
+        publish_payload.setdefault("reply_topic", self._response_topic)
+        result = self._client.publish(topic, json.dumps(publish_payload, ensure_ascii=False))
+        if hasattr(result, "rc") and int(result.rc) != 0:
+            with self._lock:
+                self._pending.pop(request_id, None)
+            raise ConnectionError(f"MQTT publish failed with rc={int(result.rc)}")
+        if not event.wait(max(0.001, timeout_ms / 1000)):
+            with self._lock:
+                self._pending.pop(request_id, None)
+            raise TimeoutError(f"Timed out waiting for MQTT response {request_id}")
+        with self._lock:
+            entry = self._pending.pop(request_id, None)
+        if entry is None or not isinstance(entry.get("response"), dict):
+            raise RuntimeError(f"MQTT response {request_id} was lost")
+        return entry["response"]
+
+    def close(self) -> None:
+        self._client.loop_stop()
+        self._client.disconnect()
+
+    def _on_message(self, client, userdata, msg) -> None:  # pragma: no cover - callback glue.
+        del client, userdata
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        response_id = payload.get("id")
+        if not isinstance(response_id, str):
+            return
+        with self._lock:
+            entry = self._pending.get(response_id)
+            if entry is None:
+                return
+            entry["response"] = payload
+            event = entry.get("event")
+        if isinstance(event, Event):
+            event.set()
+
+
+class PahoMqttBridgeServer:
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        request_topic: str,
+        response_topic: str,
+        handler: Callable[[dict[str, Any]], dict[str, Any]],
+        username: str | None = None,
+        password: str | None = None,
+        client_id: str | None = None,
+        keepalive_seconds: int = 30,
+    ) -> None:
+        try:
+            import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
+        except ImportError as exc:  # pragma: no cover - depends on optional runtime package.
+            raise RuntimeError("paho-mqtt is required for MQTT runtime bridge") from exc
+
+        self._request_topic = request_topic
+        self._response_topic = response_topic
+        self._handler = handler
+        self._client = mqtt.Client(client_id=client_id or f"pi-voice-bridge-{uuid4().hex[:8]}")
+        if username or password:
+            self._client.username_pw_set(username=username, password=password)
+        self._client.on_message = self._on_message
+        self._client.connect(host, port, keepalive_seconds)
+        self._client.subscribe(self._request_topic)
+        self._client.loop_start()
+
+    def close(self) -> None:
+        self._client.loop_stop()
+        self._client.disconnect()
+
+    def _on_message(self, client, userdata, msg) -> None:  # pragma: no cover - callback glue.
+        del client, userdata
+        payload: dict[str, Any] | None = None
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("MQTT request must be a JSON object")
+            response = self._handler(payload)
+        except Exception as exc:
+            response = {
+                "id": None,
+                "ok": False,
+                "error_code": ConnectorErrorCode.REMOTE_FAILURE.value,
+                "message": str(exc),
+                "retryable": False,
+            }
+        reply_topic = payload.get("reply_topic") if isinstance(payload, dict) else None
+        if not isinstance(reply_topic, str) or not reply_topic.strip():
+            reply_topic = self._response_topic
+        self._client.publish(reply_topic, json.dumps(response, ensure_ascii=False))
 
 
 class MqttConnector(ChatConnector):

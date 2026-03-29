@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pi_voice_terminal.protocols.factory as factory_module
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,22 +18,76 @@ from pi_voice_terminal.protocols.serial_rpc_connector import (
 )
 
 
+def _make_factory_config(tmp_path: Path, **overrides) -> SimpleNamespace:
+    values = {
+        "openai_http_base_url": "http://127.0.0.1:8000",
+        "openclaw_ws_base_url": "ws://127.0.0.1:9000/ws",
+        "grok2api_base_url": "http://127.0.0.1:8000",
+        "openclaw_token": "secret-token",
+        "openclaw_client_state_dir": str(tmp_path / "openclaw-state"),
+        "openclaw_idle_after_content_ms": 600,
+        "assistant_device_version": "0.2.0",
+        "llm_enable_mcp_connector": False,
+        "llm_enable_mqtt_connector": False,
+        "llm_enable_serial_rpc_connector": False,
+        "mqtt_broker_host": "",
+        "mqtt_broker_port": 1883,
+        "mqtt_username": None,
+        "mqtt_password": None,
+        "mqtt_request_topic": "assistant/chat/request",
+        "mqtt_response_topic": "assistant/chat/response",
+        "mqtt_keepalive_seconds": 30,
+        "serial_rpc_port": "",
+        "serial_rpc_baudrate": 115200,
+        "serial_rpc_read_timeout_ms": 1000,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
 def test_build_chat_connectors_assembles_http_and_ws_connectors(tmp_path: Path) -> None:
-    config = SimpleNamespace(
-        openai_http_base_url="http://127.0.0.1:8000",
-        openclaw_ws_base_url="ws://127.0.0.1:9000/ws",
-        grok2api_base_url="http://127.0.0.1:8000",
-        openclaw_token="secret-token",
-        openclaw_client_state_dir=str(tmp_path / "openclaw-state"),
-        openclaw_idle_after_content_ms=600,
-        assistant_device_version="0.2.0",
-    )
+    config = _make_factory_config(tmp_path)
 
     connectors = build_chat_connectors(config)
 
     assert [connector.connector_name for connector in connectors] == [
         "openai_http",
         "openclaw_ws",
+    ]
+
+
+def test_build_chat_connectors_can_attach_runtime_protocol_connectors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(factory_module, "RosMcpTransport", lambda node: object())
+    monkeypatch.setattr(
+        factory_module,
+        "PahoMqttTransport",
+        lambda **kwargs: kwargs,
+    )
+    monkeypatch.setattr(
+        factory_module,
+        "SerialJsonRpcTransport",
+        lambda **kwargs: kwargs,
+    )
+
+    config = _make_factory_config(
+        tmp_path,
+        llm_enable_mcp_connector=True,
+        llm_enable_mqtt_connector=True,
+        llm_enable_serial_rpc_connector=True,
+        mqtt_broker_host="127.0.0.1",
+        serial_rpc_port="/dev/ttyUSB0",
+    )
+
+    connectors = build_chat_connectors(config, ros_node=object())
+
+    assert [connector.connector_name for connector in connectors] == [
+        "openai_http",
+        "openclaw_ws",
+        "mcp",
+        "mqtt",
+        "serial_rpc",
     ]
 
 

@@ -21,12 +21,16 @@ class McpToolCallResult:
     ok: bool
     text: str
     receipt: SkillReceipt | None = None
+    structured_content: dict[str, Any] | None = None
 
     def to_result_payload(self) -> dict[str, Any]:
-        return {
+        payload = {
             "content": _text_content(self.text),
             "isError": not self.ok,
         }
+        if self.structured_content:
+            payload["structuredContent"] = self.structured_content
+        return payload
 
 
 @dataclass(frozen=True)
@@ -56,11 +60,13 @@ class DeviceMcpServer:
         server_version: str = "0.1.0",
         tool_hub: ToolHub | None = None,
         registry: CapabilityRegistry | None = None,
+        chat_handler: Callable[[dict[str, Any]], dict[str, Any] | McpToolCallResult] | None = None,
     ) -> None:
         self._tool_hub = tool_hub or getattr(executor, "tool_hub", None)
         self._executor = executor
         self._server_name = server_name
         self._server_version = server_version
+        self._chat_handler = chat_handler
         self._registry = registry or (
             self._tool_hub.registry if self._tool_hub is not None else default_capability_registry()
         )
@@ -148,6 +154,26 @@ class DeviceMcpServer:
 
     def _build_tools(self) -> list[McpTool]:
         tools: list[McpTool] = []
+        if self._chat_handler is not None:
+            tools.append(
+                McpTool(
+                    name="assistant.chat",
+                    description="Process one assistant dialog turn and return reply text plus actions.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_key": {"type": "string"},
+                            "message": {"type": "string"},
+                            "timeout_ms": {"type": "integer", "minimum": 1},
+                            "idle_after_content_ms": {"type": "integer", "minimum": 1},
+                        },
+                        "required": ["session_key", "message"],
+                        "additionalProperties": False,
+                    },
+                    legacy_action_name=None,
+                    handler=self._call_chat,
+                )
+            )
         for capability in self._registry.list_mcp_capabilities():
             tools.append(
                 McpTool(
@@ -175,6 +201,34 @@ class DeviceMcpServer:
         )
         receipt = self._execute_with_backend(action)
         return McpToolCallResult(ok=receipt.ok, text=receipt.message, receipt=receipt)
+
+    def _call_chat(self, arguments: dict[str, Any]) -> McpToolCallResult:
+        if self._chat_handler is None:
+            raise RuntimeError("assistant.chat is not configured")
+        session_key = arguments.get("session_key")
+        message = arguments.get("message")
+        if not isinstance(session_key, str) or not session_key.strip():
+            raise ValueError("assistant.chat requires session_key")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("assistant.chat requires message")
+
+        result = self._chat_handler(arguments)
+        if isinstance(result, McpToolCallResult):
+            return result
+        if not isinstance(result, dict):
+            raise RuntimeError("assistant.chat handler returned an invalid payload")
+
+        reply_text = result.get("reply_text")
+        if not isinstance(reply_text, str):
+            reply_text = ""
+        actions = result.get("actions")
+        if not isinstance(actions, list):
+            actions = []
+        return McpToolCallResult(
+            ok=True,
+            text=reply_text,
+            structured_content=dict(result),
+        )
 
     def _execute_with_backend(self, action: SkillAction) -> SkillReceipt:
         if self._tool_hub is not None:
