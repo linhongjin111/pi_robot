@@ -6,12 +6,12 @@ from time import monotonic
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
-from ..core.clients import OpenClawChatRequest, OpenClawGatewayClient, sanitize_spoken_reply_text
+from ..core.clients import OpenClawChatRequest, sanitize_spoken_reply_text
 from ..core.config import EndpointConfig
 from ..core.envelopes import DialogChunkEnvelope, DialogReplyEnvelope, DialogRequestEnvelope, now_ms
 from ..core.llm_router import DialogRouteSelection, LLMRouter
 from ..core.streaming import ReplyTextChunker
-from ..protocols.openclaw_ws import OpenClawWsConnector
+from ..protocols.factory import build_chat_connectors
 from ..core.topics import (
     ASSISTANT_DIALOG_CHUNK_TOPIC,
     ASSISTANT_DIALOG_REPLY_TOPIC,
@@ -24,18 +24,7 @@ class LlmRouterNode(Node):
         super().__init__("llm_router_node")
         self._config = EndpointConfig.from_env()
         self._router = LLMRouter(
-            [
-                OpenClawWsConnector(
-                    OpenClawGatewayClient(
-                        self._config.openclaw_ws_url,
-                        token=self._config.openclaw_token,
-                        state_dir=self._config.openclaw_client_state_dir,
-                        idle_after_content_ms=self._config.openclaw_idle_after_content_ms,
-                        client_version=self._config.assistant_device_version,
-                    ),
-                    connector_name="openclaw_ws",
-                )
-            ],
+            build_chat_connectors(self._config),
             local_intent=None,
             enable_fast_path=False,
             retry_attempts=self._config.llm_retry_attempts,

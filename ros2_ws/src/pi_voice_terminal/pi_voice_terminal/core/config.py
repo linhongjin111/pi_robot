@@ -91,6 +91,8 @@ class EndpointConfig:
     wake_word_kws_bootstrap_limit: int
     whisper_base_url: str
     grok2api_base_url: str
+    openai_http_base_url: str
+    openclaw_ws_base_url: str
     grok2api_api_key: str | None
     grok2api_model: str
     openclaw_client_state_dir: str
@@ -153,6 +155,27 @@ class EndpointConfig:
             or os.environ.get("GROK2API_API_KEY")
             or _read_optional_text_file(os.environ.get("GROK2API_API_KEY_FILE"))
         )
+        legacy_provider_url = (
+            os.environ.get("GROK2API_BASE_URL")
+            or os.environ.get("OPENCLAW_WS_URL")
+            or "http://127.0.0.1:8000"
+        ).strip()
+        openai_http_base_url = (
+            os.environ.get("OPENAI_HTTP_BASE_URL")
+            or (
+                legacy_provider_url
+                if legacy_provider_url.startswith(("http://", "https://"))
+                else ""
+            )
+        ).strip()
+        openclaw_ws_base_url = (
+            os.environ.get("OPENCLAW_WS_URL")
+            or (
+                legacy_provider_url
+                if legacy_provider_url.startswith(("ws://", "wss://"))
+                else ""
+            )
+        ).strip()
         raw_default_color = os.environ.get("ASSISTANT_LED_DEFAULT_COLOR", "red")
         led_default_color = normalize_led_color(raw_default_color) or "red"
         return cls(
@@ -206,9 +229,9 @@ class EndpointConfig:
                 _read_int_env("ASSISTANT_WAKE_WORD_KWS_BOOTSTRAP_LIMIT", 5),
             ),
             whisper_base_url=os.environ.get("WHISPER_BASE_URL", "http://127.0.0.1:8081"),
-            grok2api_base_url=os.environ.get("GROK2API_BASE_URL")
-            or os.environ.get("OPENCLAW_WS_URL")
-            or "http://127.0.0.1:8000",
+            grok2api_base_url=legacy_provider_url,
+            openai_http_base_url=openai_http_base_url,
+            openclaw_ws_base_url=openclaw_ws_base_url,
             grok2api_api_key=grok2api_api_key,
             grok2api_model=os.environ.get("GROK2API_MODEL", "grok-4.20-beta"),
             openclaw_client_state_dir=os.environ.get(
@@ -229,7 +252,8 @@ class EndpointConfig:
                     _read_int_env("OPENCLAW_IDLE_AFTER_CONTENT_MS", 600),
                 ),
             ),
-            llm_provider_order=_read_csv_env("ASSISTANT_LLM_PROVIDER_ORDER") or ("openclaw_ws",),
+            llm_provider_order=_read_csv_env("ASSISTANT_LLM_PROVIDER_ORDER")
+            or ("openai_http", "openclaw_ws"),
             llm_retry_attempts=max(1, _read_int_env("ASSISTANT_LLM_RETRY_ATTEMPTS", 2)),
             llm_circuit_breaker_threshold=max(
                 1,
@@ -325,7 +349,11 @@ class EndpointConfig:
 
     @property
     def openclaw_ws_url(self) -> str:
-        return self.grok2api_base_url
+        return self.openclaw_ws_base_url or self.grok2api_base_url
+
+    @property
+    def openai_http_url(self) -> str:
+        return self.openai_http_base_url or self.grok2api_base_url
 
     @property
     def openclaw_token(self) -> str | None:
