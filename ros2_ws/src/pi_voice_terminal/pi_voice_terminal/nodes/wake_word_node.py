@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -15,69 +16,181 @@ from ..core.audio import (
     alsa_sample_width_bytes,
     build_arecord_stream_command,
     convert_pcm_to_s16_mono,
-    pcm_rms,
     write_pcm_wav,
 )
+from ..core.audio_frontend import AudioFrontendProcessor
 from ..core.clients import WhisperHttpClient
 from ..core.config import EndpointConfig
-from ..core.envelopes import AsrTextEnvelope, PlaybackStateEnvelope, TtsRequestEnvelope, now_ms
+from ..core.envelopes import AssistantStateEnvelope, AsrTextEnvelope, PlaybackStateEnvelope, now_ms
+from ..core.kws import TemplateWakeWordEngine, bootstrap_wake_word_templates
+from ..core.kws_sherpa import SherpaOnnxWakeWordDetector, resolve_sherpa_wake_assets
+from ..core.playback_control import wake_detection_suppressed
 from ..core.topics import (
-    ASSISTANT_ASR_TEXT_TOPIC,
     ASSISTANT_PLAYBACK_STATE_TOPIC,
+    ASSISTANT_STATE_TOPIC,
     ASSISTANT_TTS_TEXT_TOPIC,
     ASSISTANT_WAKE_EVENT_TOPIC,
 )
-from ..core.wake_word import WakeWordMatch, classify_wake_text, looks_like_non_speech_text
+from ..core.vad import VadFactoryConfig, build_voice_activity_detector
+from ..core.wake_word import classify_wake_text, looks_like_non_speech_text
+
+
+@dataclass(frozen=True)
+class WakeFrontendTrigger:
+    session_id: str
+    session_started_at_ms: int
+    audio_path: str
+    latency_ms: int
+    trigger: str
 
 
 class WakeWordNode(Node):
     def __init__(self) -> None:
         super().__init__("wake_word_node")
         self._config = EndpointConfig.from_env()
-        self._client = WhisperHttpClient(self._config.whisper_base_url)
-        self._asr_publisher = self.create_publisher(String, ASSISTANT_ASR_TEXT_TOPIC, 10)
-        self._wake_publisher = self.create_publisher(String, ASSISTANT_WAKE_EVENT_TOPIC, 10)
         self._wake_dir = Path(self._config.assistant_log_dir) / "wake_word"
         self._wake_dir.mkdir(parents=True, exist_ok=True)
-        self._stop_event = Event()
-        self._worker: Thread | None = None
-        self._last_wake_at = 0.0
-        self._playback_active = False
-        self._playback_suppressed_until = 0.0
-        self._noise_suppressed_until = 0.0
-        self._source_window_bytes = self._compute_source_window_bytes()
-        self._preroll_windows = max(0, self._config.vad_preroll_ms // self._config.vad_frame_ms)
-        self._trailing_silence_windows = max(
-            1, self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms
+        self._wake_template_dir = Path(
+            self._config.wake_word_template_dir or (self._wake_dir.parent / "wake_word_templates")
         )
+        self._wake_template_dir.mkdir(parents=True, exist_ok=True)
+
+        self._audio_frontend = AudioFrontendProcessor(
+            sample_rate_hz=self._config.audio_sample_rate_hz,
+            frame_ms=self._config.vad_frame_ms,
+            noise_suppression_enabled=self._config.noise_suppression_enabled,
+            noise_suppression_strength=self._config.noise_suppression_strength,
+        )
+        self._voice_activity_detector, self._active_vad_engine = build_voice_activity_detector(
+            VadFactoryConfig(
+                engine=self._config.assistant_vad_engine,
+                sample_rate_hz=self._config.audio_sample_rate_hz,
+                frame_ms=self._config.vad_frame_ms,
+                rms_threshold=self._config.vad_rms_threshold,
+                webrtc_mode=self._config.webrtc_vad_mode,
+            )
+        )
+
+        self._whisper: WhisperHttpClient | None = None
+        self._template_kws: TemplateWakeWordEngine | None = None
+        self._sherpa_kws: SherpaOnnxWakeWordDetector | None = None
+        self._active_wake_word_engine = self._initialize_wake_word_engine()
+
+        self._wake_publisher = self.create_publisher(String, ASSISTANT_WAKE_EVENT_TOPIC, 10)
         self._playback_subscription = self.create_subscription(
             String, ASSISTANT_PLAYBACK_STATE_TOPIC, self._handle_playback_state, 10
         )
         self._tts_subscription = self.create_subscription(
             String, ASSISTANT_TTS_TEXT_TOPIC, self._handle_tts_request, 10
         )
+        self._state_subscription = self.create_subscription(
+            String, ASSISTANT_STATE_TOPIC, self._handle_assistant_state, 10
+        )
+
+        self._stop_event = Event()
+        self._worker: Thread | None = None
+        self._assistant_state = "IDLE"
+        self._last_wake_at = 0.0
+        self._handoff_blocked_until = 0.0
+        self._playback_active = False
+        self._playback_suppressed_until = 0.0
+        self._noise_suppressed_until = 0.0
+        self._source_window_bytes = self._compute_source_window_bytes()
+        self._processed_window_bytes = self._compute_processed_window_bytes()
+        self._wake_preroll_windows = max(1, self._config.wake_word_preroll_ms // self._config.vad_frame_ms)
+        self._wake_handoff_windows = max(0, self._config.wake_word_handoff_ms // self._config.vad_frame_ms)
+        self._trailing_silence_windows = max(
+            1,
+            self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms,
+        )
 
         if self._config.wake_word_enabled:
-            self._worker = Thread(target=self._run_loop, name="wake-word-listener", daemon=True)
+            self._worker = Thread(target=self._run_loop, name="wake-front-end", daemon=True)
             self._worker.start()
-            aliases_text = ",".join(self._config.wake_word_aliases) or "-"
-            self.get_logger().info(
-                f"wake_word_node enabled phrase={self._config.wake_word_phrase!r} "
-                f"aliases={aliases_text!r} "
-                f"max_edit_distance={self._config.wake_word_max_edit_distance} "
-                f"playback_suppress_ms={self._config.wake_word_playback_suppress_ms} "
-                f"noise_cooldown_ms={self._config.wake_word_noise_cooldown_ms} "
-                f"followup_timeout={self._config.wake_word_followup_timeout_seconds}s "
-                f"trailing_silence_ms={self._config.wake_word_trailing_silence_ms}"
-            )
-        else:
-            self.get_logger().info("wake_word_node disabled by ASSISTANT_WAKE_WORD_ENABLED=false")
+
+        self.get_logger().info(
+            "wake_word_node started; "
+            f"enabled={self._config.wake_word_enabled} "
+            f"wake_engine={self._active_wake_word_engine} "
+            f"vad_engine={self._active_vad_engine} "
+            f"preroll_ms={self._config.wake_word_preroll_ms} "
+            f"handoff_ms={self._config.wake_word_handoff_ms}"
+        )
 
     def destroy_node(self) -> bool:
         self._stop_event.set()
         if self._worker and self._worker.is_alive():
             self._worker.join(timeout=2.0)
         return super().destroy_node()
+
+    def _initialize_wake_word_engine(self) -> str:
+        requested = (self._config.assistant_wake_word_engine or "auto").strip().lower() or "auto"
+        if requested not in {"auto", "sherpa_onnx", "template_kws", "whisper_fallback"}:
+            requested = "auto"
+
+        if requested in {"auto", "sherpa_onnx"}:
+            try:
+                assets = resolve_sherpa_wake_assets(
+                    self._config,
+                    keywords_dir=str(self._wake_dir),
+                )
+                self._sherpa_kws = SherpaOnnxWakeWordDetector(
+                    sample_rate_hz=self._config.audio_sample_rate_hz,
+                    assets=assets,
+                    provider=self._config.wake_word_sherpa_provider,
+                    num_threads=self._config.wake_word_sherpa_num_threads,
+                    keywords_score=self._config.wake_word_sherpa_keywords_score,
+                    keywords_threshold=self._config.wake_word_sherpa_keywords_threshold,
+                    max_active_paths=self._config.wake_word_sherpa_max_active_paths,
+                    num_trailing_blanks=self._config.wake_word_sherpa_num_trailing_blanks,
+                )
+                return "sherpa_onnx"
+            except Exception as exc:
+                self.get_logger().warning(f"sherpa wake init failed: {exc}")
+                if requested == "sherpa_onnx":
+                    return "sherpa_onnx_unavailable"
+
+        if requested in {"auto", "template_kws"}:
+            detector = TemplateWakeWordEngine(
+                template_dir=str(self._wake_template_dir),
+                threshold=self._config.wake_word_kws_threshold,
+                sample_rate_hz=self._config.audio_sample_rate_hz,
+                frame_ms=self._config.vad_frame_ms,
+            )
+            detector.reload()
+            if detector.template_count == 0:
+                try:
+                    whisper = self._ensure_whisper()
+                    bootstrapped = bootstrap_wake_word_templates(
+                        template_dir=str(self._wake_template_dir),
+                        wake_log_dir=str(self._wake_dir),
+                        whisper=whisper,
+                        wake_phrase=self._config.wake_word_phrase,
+                        wake_aliases=self._config.wake_word_aliases,
+                        max_templates=self._config.wake_word_kws_bootstrap_limit,
+                        min_command_chars=self._config.wake_word_min_chars,
+                        max_edit_distance=self._config.wake_word_max_edit_distance,
+                    )
+                    if bootstrapped > 0:
+                        detector.reload()
+                except Exception as exc:
+                    self.get_logger().warning(f"wake template bootstrap failed: {exc}")
+            if detector.template_count > 0:
+                self._template_kws = detector
+                return "template_kws"
+            if requested == "template_kws":
+                return "template_kws_unavailable"
+
+        if requested in {"auto", "whisper_fallback"}:
+            self._ensure_whisper()
+            return "whisper_fallback"
+
+        return "disabled"
+
+    def _ensure_whisper(self) -> WhisperHttpClient:
+        if self._whisper is None:
+            self._whisper = WhisperHttpClient(self._config.whisper_base_url)
+        return self._whisper
 
     def _compute_source_window_bytes(self) -> int:
         samples_per_window = max(
@@ -87,15 +200,47 @@ class WakeWordNode(Node):
         sample_width = alsa_sample_width_bytes(self._config.audio_capture_source_sample_format)
         return samples_per_window * self._config.audio_capture_source_channels * sample_width
 
+    def _compute_processed_window_bytes(self) -> int:
+        samples_per_window = max(
+            1,
+            int(self._config.audio_sample_rate_hz * self._config.vad_frame_ms / 1000),
+        )
+        return samples_per_window * self._config.audio_channels * 2
+
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
-            try:
-                self._listen_once()
-            except Exception as exc:
-                self.get_logger().error(f"wake word listener error: {exc}")
+            if self._active_wake_word_engine in {
+                "disabled",
+                "sherpa_onnx_unavailable",
+                "template_kws_unavailable",
+            }:
                 sleep(1.0)
+                continue
+            if self._capture_blocked():
+                self._reset_detectors()
+                sleep(0.05)
+                continue
+            try:
+                trigger = self._listen_once()
+            except Exception as exc:
+                self.get_logger().error(f"wake front-end error: {exc}")
+                self._reset_detectors()
+                sleep(1.0)
+                continue
+            if trigger is None:
+                continue
+            self._publish_wake_event(trigger)
 
-    def _listen_once(self) -> None:
+    def _listen_once(self) -> WakeFrontendTrigger | None:
+        if self._active_wake_word_engine == "sherpa_onnx" and self._sherpa_kws is not None:
+            return self._listen_streaming_kws_once()
+        return self._listen_segmented_fallback_once()
+
+    def _listen_streaming_kws_once(self) -> WakeFrontendTrigger | None:
+        if self._sherpa_kws is None:
+            return None
+
+        self._sherpa_kws.reset()
         command = build_arecord_stream_command(
             device=self._config.audio_capture_device,
             sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
@@ -111,17 +256,100 @@ class WakeWordNode(Node):
             if process.stdout is None:
                 raise RuntimeError("wake word stream stdout unavailable")
 
-            while not self._stop_event.is_set():
-                segment = self._read_next_voice_segment(process.stdout)
-                if not segment:
+            preroll: deque[bytes] = deque(maxlen=self._wake_preroll_windows)
+            while not self._stop_event.is_set() and not self._capture_blocked():
+                processed_window = self._read_processed_window(process.stdout)
+                if not processed_window:
                     continue
-                self._handle_wake_candidate(process.stdout, segment)
+                preroll.append(processed_window)
+
+                if self._wake_detection_suppressed():
+                    preroll.clear()
+                    self._sherpa_kws.reset()
+                    continue
+                if self._wake_on_cooldown():
+                    continue
+
+                detection = self._sherpa_kws.detect_pcm(processed_window)
+                if not detection.detected:
+                    continue
+
+                trigger_windows = list(preroll)
+                for _ in range(self._wake_handoff_windows):
+                    if self._stop_event.is_set() or self._capture_blocked():
+                        break
+                    extra_window = self._read_processed_window(process.stdout)
+                    if extra_window:
+                        trigger_windows.append(extra_window)
+
+                session_id = uuid4().hex
+                session_started_at_ms = now_ms()
+                audio_path = self._write_segment_wav(
+                    pcm_bytes=b"".join(trigger_windows) or processed_window
+                )
+                self._last_wake_at = monotonic()
+                self.get_logger().info(
+                    f"wake detected by sherpa_onnx keyword={detection.keyword!r} score={detection.score:.3f}"
+                )
+                return WakeFrontendTrigger(
+                    session_id=session_id,
+                    session_started_at_ms=session_started_at_ms,
+                    audio_path=str(audio_path),
+                    latency_ms=0,
+                    trigger="wake_word_sherpa_onnx",
+                )
         finally:
             process.terminate()
             try:
                 process.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait(timeout=1.0)
+
+        return None
+
+    def _listen_segmented_fallback_once(self) -> WakeFrontendTrigger | None:
+        command = build_arecord_stream_command(
+            device=self._config.audio_capture_device,
+            sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+            channels=self._config.audio_capture_source_channels,
+            sample_format=self._config.audio_capture_source_sample_format,
+        )
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            if process.stdout is None:
+                raise RuntimeError("wake word stream stdout unavailable")
+
+            while not self._stop_event.is_set() and not self._capture_blocked():
+                segment = self._read_next_voice_segment(process.stdout)
+                if not segment or self._wake_on_cooldown():
+                    continue
+                audio_path = self._write_segment_wav(pcm_bytes=segment)
+                if not self._match_segment_for_wake(audio_path=audio_path, pcm_bytes=segment):
+                    continue
+                session_id = uuid4().hex
+                session_started_at_ms = now_ms()
+                self._last_wake_at = monotonic()
+                return WakeFrontendTrigger(
+                    session_id=session_id,
+                    session_started_at_ms=session_started_at_ms,
+                    audio_path=str(audio_path),
+                    latency_ms=0,
+                    trigger=f"wake_word_{self._active_wake_word_engine}",
+                )
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)
+
+        return None
 
     def _handle_playback_state(self, msg: String) -> None:
         envelope = PlaybackStateEnvelope.from_json(msg.data)
@@ -134,7 +362,7 @@ class WakeWordNode(Node):
             )
             return
 
-        if envelope.state in {"completed", "failed"}:
+        if envelope.state in {"completed", "failed", "interrupted"}:
             self._playback_active = False
             self._playback_suppressed_until = max(
                 self._playback_suppressed_until,
@@ -149,191 +377,65 @@ class WakeWordNode(Node):
             monotonic() + (self._config.wake_word_playback_suppress_ms / 1000),
         )
 
-    def _wake_detection_suppressed(self) -> bool:
-        if self._playback_active:
+    def _handle_assistant_state(self, msg: String) -> None:
+        try:
+            envelope = AssistantStateEnvelope.from_json(msg.data)
+        except Exception:
+            return
+        self._assistant_state = envelope.state_to.strip().upper() or self._assistant_state
+        if self._assistant_state == "IDLE":
+            self._handoff_blocked_until = 0.0
+        if self._capture_blocked():
+            self._reset_detectors()
+
+    def _capture_blocked(self) -> bool:
+        if monotonic() < self._handoff_blocked_until:
             return True
-        now = monotonic()
-        return now < self._playback_suppressed_until or now < self._noise_suppressed_until
+        if self._assistant_state in {"LISTENING", "ENDPOINTING", "ASR_RUNNING", "THINKING", "EXECUTING"}:
+            return True
+        if self._assistant_state == "SPEAKING" and not self._config.barge_in_enabled:
+            return True
+        return False
 
-    def _handle_wake_candidate(self, stream: BinaryIO, pcm_bytes: bytes) -> None:
-        if self._wake_detection_suppressed():
-            return
-
-        now = monotonic()
-        if (now - self._last_wake_at) * 1000 < self._config.wake_word_cooldown_ms:
-            return
-
-        session_id = uuid4().hex
-        session_started_at_ms = now_ms()
-        wake_audio_path = self._write_segment_wav(pcm_bytes)
-        started = monotonic()
-        result = self._client.transcribe_file(str(wake_audio_path), language="zh")
-        match = classify_wake_text(
-            result.text,
-            self._config.wake_word_phrase,
-            min_command_chars=self._config.wake_word_min_chars,
-            aliases=self._config.wake_word_aliases,
-            max_edit_distance=self._config.wake_word_max_edit_distance,
-        )
-        if not match.detected:
-            candidate_text = result.text.strip()
-            if candidate_text:
-                if looks_like_non_speech_text(candidate_text):
-                    self._noise_suppressed_until = max(
-                        self._noise_suppressed_until,
-                        monotonic() + (self._config.wake_word_noise_cooldown_ms / 1000),
-                    )
-                    self.get_logger().info(
-                        f"wake_candidate_noise text={candidate_text!r} "
-                        f"cooldown_ms={self._config.wake_word_noise_cooldown_ms}"
-                    )
-                else:
-                    self.get_logger().info(f"wake_candidate_miss text={candidate_text!r}")
-            return
-
-        self._last_wake_at = monotonic()
-        self._publish_wake_event(
-            match,
-            wake_audio_path,
-            started,
-            session_id=session_id,
-            session_started_at_ms=session_started_at_ms,
+    def _wake_detection_suppressed(self) -> bool:
+        return wake_detection_suppressed(
+            playback_active=self._playback_active,
+            playback_suppressed_until=self._playback_suppressed_until,
+            noise_suppressed_until=self._noise_suppressed_until,
+            now=monotonic(),
+            barge_in_enabled=self._config.barge_in_enabled,
+            allow_barge_in=self._config.barge_in_enabled,
         )
 
-        if match.command_text and not match.needs_followup_audio:
-            self._publish_asr_text(
-                session_id=session_id,
-                session_started_at_ms=session_started_at_ms,
-                text=match.command_text,
-                audio_path=wake_audio_path,
-                started=started,
-                trigger="wake_word_inline",
-            )
-            return
+    def _wake_on_cooldown(self) -> bool:
+        return (monotonic() - self._last_wake_at) * 1000 < self._config.wake_word_cooldown_ms
 
-        followup_pcm = self._read_next_voice_segment(
-            stream,
-            timeout_s=self._config.wake_word_followup_timeout_seconds,
-        )
-        if not followup_pcm:
-            self.get_logger().info("wake word detected but no follow-up speech captured")
-            return
+    def _reset_detectors(self) -> None:
+        if self._sherpa_kws is not None:
+            self._sherpa_kws.reset()
 
-        followup_audio_path = self._write_segment_wav(followup_pcm)
-        self._publish_transcribed_followup(
-            followup_audio_path,
-            session_id=session_id,
-            session_started_at_ms=session_started_at_ms,
-        )
-
-    def _publish_wake_event(
-        self,
-        match: WakeWordMatch,
-        audio_path: Path,
-        started: float,
-        *,
-        session_id: str,
-        session_started_at_ms: int,
-    ) -> None:
-        envelope = AsrTextEnvelope(
-            session_id=session_id,
-            text=match.command_text,
-            created_at_ms=now_ms(),
-            session_started_at_ms=session_started_at_ms,
-            latency_ms=int((monotonic() - started) * 1000),
-            source_file=str(audio_path),
-            language="zh",
-            trigger="wake_word_detected",
-            wake_phrase=self._config.wake_word_phrase,
-        )
-        self._wake_publisher.publish(String(data=envelope.to_json()))
-        self.get_logger().info(
-            f"wake_word_detected phrase={self._config.wake_word_phrase!r} "
-            f"matched_phrase={match.matched_phrase!r} "
-            f"match_mode={match.match_mode} "
-            f"inline_text={match.command_text!r}"
-        )
-
-    def _publish_transcribed_followup(
-        self,
-        audio_path: Path,
-        *,
-        session_id: str,
-        session_started_at_ms: int,
-    ) -> None:
-        started = monotonic()
-        result = self._client.transcribe_file(str(audio_path), language="zh")
-        self._publish_asr_text(
-            session_id=session_id,
-            session_started_at_ms=session_started_at_ms,
-            text=result.text.strip(),
-            audio_path=audio_path,
-            started=started,
-            trigger="wake_word_followup",
-            language=result.language,
-        )
-
-    def _publish_asr_text(
-        self,
-        *,
-        session_id: str,
-        session_started_at_ms: int,
-        text: str,
-        audio_path: Path,
-        started: float,
-        trigger: str,
-        language: str | None = "zh",
-    ) -> None:
-        envelope = AsrTextEnvelope(
-            session_id=session_id,
-            text=text,
-            created_at_ms=now_ms(),
-            session_started_at_ms=session_started_at_ms,
-            latency_ms=int((monotonic() - started) * 1000),
-            source_file=str(audio_path),
-            language=language,
-            trigger=trigger,
-            wake_phrase=self._config.wake_word_phrase,
-        )
-        self._asr_publisher.publish(String(data=envelope.to_json()))
-        self.get_logger().info(f"wake_word_session trigger={trigger} text={text!r}")
-
-    def _read_next_voice_segment(self, stream: BinaryIO, timeout_s: float | None = None) -> bytes | None:
-        deadline = monotonic() + timeout_s if timeout_s is not None else None
-        prebuffer: deque[bytes] = deque(maxlen=self._preroll_windows)
+    def _read_next_voice_segment(self, stream: BinaryIO) -> bytes | None:
+        prebuffer: deque[bytes] = deque(maxlen=self._wake_preroll_windows)
         current: list[bytes] = []
         voiced_windows = 0
         trailing_silence = 0
         max_segment_windows = max(
             1,
-            (self._config.wake_word_followup_timeout_seconds * 1000) // self._config.vad_frame_ms,
+            (self._config.wake_word_window_seconds * 1000) // self._config.vad_frame_ms,
         )
 
-        while not self._stop_event.is_set():
-            if deadline is not None and monotonic() > deadline:
-                return None
-
-            window = stream.read(self._source_window_bytes)
-            if len(window) < self._source_window_bytes:
-                raise RuntimeError("audio stream ended unexpectedly")
-
-            converted_window = convert_pcm_to_s16_mono(
-                window,
-                input_sample_format=self._config.audio_capture_source_sample_format,
-                input_channels=self._config.audio_capture_source_channels,
-                input_sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
-                output_sample_rate_hz=self._config.audio_sample_rate_hz,
-                channel_select=self._config.audio_capture_channel_select,
-            )
+        while not self._stop_event.is_set() and not self._capture_blocked():
+            processed_window = self._read_processed_window(stream)
             if self._wake_detection_suppressed():
                 prebuffer.clear()
                 current = []
                 voiced_windows = 0
                 trailing_silence = 0
                 continue
-            is_voiced = pcm_rms(converted_window) >= self._config.vad_rms_threshold
+
+            is_voiced = self._voice_activity_detector.is_speech(processed_window)
             if current:
-                current.append(converted_window)
+                current.append(processed_window)
                 if is_voiced:
                     voiced_windows += 1
                     trailing_silence = 0
@@ -363,7 +465,7 @@ class WakeWordNode(Node):
                     )
                     return b"".join(current[:keep_count])
             else:
-                prebuffer.append(converted_window)
+                prebuffer.append(processed_window)
                 if is_voiced:
                     current = list(prebuffer)
                     voiced_windows = 1
@@ -371,9 +473,63 @@ class WakeWordNode(Node):
 
         return None
 
-    def _write_segment_wav(self, pcm_bytes: bytes) -> Path:
-        session_id = uuid4().hex
-        audio_path = self._wake_dir / f"{session_id}.wav"
+    def _read_processed_window(self, stream: BinaryIO) -> bytes:
+        raw_window = stream.read(self._source_window_bytes)
+        if len(raw_window) < self._source_window_bytes:
+            raise RuntimeError("audio stream ended unexpectedly")
+        converted_window = convert_pcm_to_s16_mono(
+            raw_window,
+            input_sample_format=self._config.audio_capture_source_sample_format,
+            input_channels=self._config.audio_capture_source_channels,
+            input_sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+            output_sample_rate_hz=self._config.audio_sample_rate_hz,
+            channel_select=self._config.audio_capture_channel_select,
+        )
+        processed_window = self._audio_frontend.process_window(converted_window)
+        if len(processed_window) != self._processed_window_bytes:
+            raise RuntimeError(
+                f"unexpected processed window size: {len(processed_window)} != {self._processed_window_bytes}"
+            )
+        return processed_window
+
+    def _match_segment_for_wake(self, *, audio_path: Path, pcm_bytes: bytes) -> bool:
+        if self._active_wake_word_engine == "template_kws" and self._template_kws is not None:
+            detection = self._template_kws.detect_pcm(pcm_bytes)
+            if detection.detected:
+                self.get_logger().info(
+                    "wake detected by template_kws "
+                    f"score={detection.score:.3f} threshold={detection.threshold:.3f} "
+                    f"template={detection.template_name or '-'}"
+                )
+                return True
+            return False
+
+        result = self._ensure_whisper().transcribe_file(str(audio_path), language="zh")
+        match = classify_wake_text(
+            result.text,
+            self._config.wake_word_phrase,
+            min_command_chars=self._config.wake_word_min_chars,
+            aliases=self._config.wake_word_aliases,
+            max_edit_distance=self._config.wake_word_max_edit_distance,
+        )
+        if not match.detected:
+            candidate_text = result.text.strip()
+            if candidate_text and looks_like_non_speech_text(candidate_text):
+                self._noise_suppressed_until = max(
+                    self._noise_suppressed_until,
+                    monotonic() + (self._config.wake_word_noise_cooldown_ms / 1000),
+                )
+            elif candidate_text:
+                self.get_logger().info(f"wake candidate miss: {candidate_text!r}")
+            return False
+
+        self.get_logger().info(
+            f"wake detected by whisper_fallback mode={match.match_mode} phrase={match.matched_phrase!r}"
+        )
+        return True
+
+    def _write_segment_wav(self, *, pcm_bytes: bytes) -> Path:
+        audio_path = self._wake_dir / f"{uuid4().hex}.wav"
         write_pcm_wav(
             str(audio_path),
             pcm_bytes,
@@ -381,6 +537,33 @@ class WakeWordNode(Node):
             channels=self._config.audio_channels,
         )
         return audio_path
+
+    def _publish_wake_event(self, trigger: WakeFrontendTrigger) -> None:
+        # Hold off on reopening the microphone immediately so the main session
+        # can claim the single ALSA capture device on Raspberry Pi hardware.
+        self._handoff_blocked_until = max(
+            self._handoff_blocked_until,
+            monotonic() + max(1.0, self._config.wake_word_cooldown_ms / 1000),
+        )
+        self._wake_publisher.publish(
+            String(
+                data=AsrTextEnvelope(
+                    session_id=trigger.session_id,
+                    text="",
+                    created_at_ms=now_ms(),
+                    session_started_at_ms=trigger.session_started_at_ms,
+                    latency_ms=trigger.latency_ms,
+                    source_file=trigger.audio_path,
+                    language="zh",
+                    trigger=trigger.trigger,
+                    wake_phrase=self._config.wake_word_phrase,
+                ).to_json()
+            )
+        )
+        self.get_logger().info(
+            f"wake_event_published session_id={trigger.session_id} trigger={trigger.trigger} "
+            f"audio={trigger.audio_path}"
+        )
 
 
 def main(args: list[str] | None = None) -> None:

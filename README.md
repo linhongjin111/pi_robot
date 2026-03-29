@@ -13,14 +13,11 @@
 
 ```text
 Mic
- -> voice_terminal_node
- -> whisper.cpp (local)
- -> grok2api (local OpenAI-compatible gateway)
- -> xAI / Grok upstream
- -> grok2api (local OpenAI-compatible gateway)
- -> device-side MCP / local action executor
- -> Piper (local)
- -> playback
+ -> wake_word_node
+ -> session_orchestrator_node
+ -> audio_frontend_node
+ -> llm_router_node / tool_hub_node
+ -> tts_bridge_node
  -> Speaker
 
 ROS2 metrics:
@@ -97,16 +94,16 @@ ROS2 metrics:
 当前默认架构已经实现：
 
 - Compose 和容器骨架
-- ROS2 Python 包结构与统一 `voice_terminal_node`
+- ROS2 Python 包结构与分层运行时节点
 - 单会话状态机核心
 - `/assistant/capture_audio` 录音服务
-- 轻量本地 VAD 文件裁剪
-- 常驻唤醒词监听与唤醒词后文本直达对话链路
-- 唤醒后会话式持续监听，采集窗口内持续送 ASR，结束点后立刻进入 OpenClaw/TTS
+- 常驻唤醒词监听节点
+- `Audio Frontend / Session Orchestrator / LLM Router / Tool Hub / TTS Bridge` 默认多节点拓扑
 - Whisper / OpenClaw / Piper 桥接客户端
+- 统一能力注册、Tool Hub、Board Profile 与设备适配层
 - 设备侧 MCP 工具层与 `/assistant/mcp_request` / `/assistant/mcp_response`
 - 白名单技能契约，以及 `query_status` / `set_volume` / `set_led(RGB)` 的本地执行
-- 基于 ROS2 topics 的统一主链路入口与 launch 文件
+- 基于 ROS2 topics 的分层主链路入口与 launch 文件
 - Compose 下 `ROS2 + whisper.cpp + Piper` 启动，本地 `OpenClaw Gateway` 作为宿主机或可选容器依赖接入
 
 ## Manual Flow
@@ -114,13 +111,18 @@ ROS2 metrics:
 当前默认启动已经切到：
 
 ```text
-voice_terminal_node
+wake_word_node
+-> session_orchestrator_node
+-> audio_frontend_node
+-> llm_router_node
+-> tool_hub_node
+-> tts_bridge_node
 -> metrics_node
 ```
 
-旧的 `audio_io_node / wake_vad_node / asr_bridge_node / openclaw_bridge_node / action_executor_node / tts_bridge_node / session_manager_node / wake_word_node` 仍保留在仓库里，方便对照和回退，但不再是默认热路径。
+旧的 `audio_io_node / wake_vad_node / asr_bridge_node / openclaw_bridge_node / action_executor_node / session_manager_node` 仍保留在仓库里，方便对照和回退，但不再是默认热路径。
 
-当前版本已经能走通“统一节点录音或唤醒 -> VAD/ASR -> OpenClaw -> MCP/动作执行 -> TTS/播放”的主链路。
+当前版本默认走的是“唤醒前端 -> 会话编排 -> 音频前端 -> LLM/Tool Hub -> TTS/播放”的分层主链路。
 
 如果启用了常驻唤醒词，默认短语是 `小派`。当前流程已经支持两阶段：
 
@@ -172,8 +174,12 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 - `/assistant/audio_capture`
 - `/assistant/audio_segment`
 - `/assistant/wake_event`
+- `/assistant/capture_request`
 - `/assistant/asr_text`
+- `/assistant/dialog_request`
+- `/assistant/dialog_chunk`
 - `/assistant/dialog_reply`
+- `/assistant/tool_call`
 - `/assistant/mcp_request`
 - `/assistant/mcp_response`
 - `/assistant/action_result`
@@ -183,22 +189,22 @@ ros2 topic pub --once /assistant/audio_segment std_msgs/msg/String \
 
 说明：
 
-- `voice_terminal_node` 当前同时负责录音、唤醒词、状态机、ASR、OpenClaw、MCP、本地动作、TTS 和播放控制
+- `voice_terminal_node` 现在是兼容宿主入口：它自己不再承载整条业务热路径，而是装配并托管 `wake_word_node / session_orchestrator_node / audio_frontend_node / llm_router_node / tool_hub_node / tts_bridge_node / metrics_node`
+- 因此无论是 `ros2 launch pi_voice_terminal assistant.launch.py`，还是直接运行 `ros2 run pi_voice_terminal voice_terminal_node`，`ros2 node list` 看到的都会是分层后的多节点拓扑，而不是单个胖节点
+- 默认运行时已经拆成 `wake_word_node / session_orchestrator_node / audio_frontend_node / llm_router_node / tool_hub_node / tts_bridge_node`
 - 唤醒词默认优先走 `template_kws`，即“轻量 VAD 切候选段 + 本地模板 KWS 判定 + 后续整句采集”
 - 候选段切分和会话期端点默认使用 `WebRTC VAD`，并在 VAD 前做一层本地频谱降噪
-- 语音输入默认要求 `Whisper WS /ws` 流式链路可用，采集窗口内直接发送 pre-roll 和实时帧，不再用整段 WAV 作为主识别路径
+- 语音输入默认要求 `Whisper WS /ws` 流式链路可用，`audio_frontend_node` 会在采集窗口内直接发送 pre-roll 和实时帧
+- 唤醒确认语会先通过 `tts_bridge_node` 播放完成，再由 `audio_frontend_node` 正式开始 follow-up capture，避免“还在播确认语就开始录音”的时序漂移
 - 播放中如果再次说出唤醒词，系统会先中断当前播报，再直接切回新的会话采集
 - 模板目录默认在 `logs/wake_word_templates/`；如果目录为空，系统会尝试从已有 `logs/wake_word/*.wav` 中筛出纯唤醒样本自动自举
-- 本地动作执行已收敛到设备侧 MCP 工具层，当前已支持 `query_status` / `set_volume` / `set_led`
+- 本地动作执行已收敛到 `Tool Hub + Capability Registry + Board Profile + Adapter`，当前已支持 `query_status` / `set_volume` / `set_led`
 - `set_led` 当前按 RGB LED 接线执行，默认 `Red=GPIO17 / Green=GPIO27 / Blue=GPIO22`
 - `set_led.arguments.color` 是可选字段，支持 `red` / `green` / `blue`
 - `servo_wave` 仍是待接 GPIO 的占位执行
-- 统一节点会把合成音频写到 `logs/tts/`
-- 当前更适合先说唤醒词，再说指令；后续阶段会继续把输入端补齐成全流式 ASR 和 barge-in
-- 普通聊天路径现在会增量消费 `OpenClaw` 文本流，并按句子切块后立即走 `Piper` 合成和 `aplay` 播放，不再等整段回复结束后才开口
-- `/assistant/capture_audio` 现在默认是“检测到说话开始后实时采集，遇到尾静音自动收口”，不再固定死等整段录音时长
-- `whisper_local` 现在对外暴露 `POST /inference + WS /ws`，统一节点会在采集窗口内持续推送 PCM，结束时直接拿 final
-- `piper_local` 现在对外暴露 `POST / + WS /ws`，播放路径会优先消费原始 PCM 分片并直接写入 `aplay` stdin
+- `tts_bridge_node` 会把合成音频写到 `logs/tts/`
+- 普通聊天路径会增量消费 `OpenClaw` 文本流，并按句子切块后立即走 `Piper` 合成和 `aplay` 播放
+- `/assistant/capture_audio` 现在由 `session_orchestrator_node` 受理，再转给 `audio_frontend_node`
 
 ## GPIO LED Test
 

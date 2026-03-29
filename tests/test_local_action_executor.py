@@ -20,14 +20,17 @@ def test_local_action_executor_query_status_returns_json_payload() -> None:
 def test_local_action_executor_set_volume_uses_amixer(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    monkeypatch.setattr("pi_voice_terminal.core.skills.shutil.which", lambda name: "/usr/bin/amixer")
+    monkeypatch.setattr(
+        "pi_voice_terminal.adapters.system_adapter.shutil.which",
+        lambda name: "/usr/bin/amixer",
+    )
 
     def fake_run(command: list[str], *, check: bool, timeout: int) -> None:
         captured["command"] = command
         captured["check"] = check
         captured["timeout"] = timeout
 
-    monkeypatch.setattr("pi_voice_terminal.core.skills.subprocess.run", fake_run)
+    monkeypatch.setattr("pi_voice_terminal.adapters.system_adapter.subprocess.run", fake_run)
 
     receipt = LocalActionExecutor(volume_control_name="PCM").execute(
         SkillAction(name="set_volume", arguments={"level": 35})

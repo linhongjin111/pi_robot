@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .clients import WhisperHttpClient, WhisperStreamEvent
+from .text_normalization import to_simplified_chinese_text
 
 
 @dataclass(frozen=True)
@@ -99,10 +100,11 @@ class StreamingAsrSession:
         for event in events:
             if event.language:
                 self._result_language = event.language
-            if event.kind == "partial" and event.text:
-                self._partial_text = event.text
-            elif event.kind == "final" and event.text:
-                self._final_text = event.text
+            normalized_text = to_simplified_chinese_text(event.text)
+            if event.kind == "partial" and normalized_text:
+                self._partial_text = normalized_text
+            elif event.kind == "final" and normalized_text:
+                self._final_text = normalized_text
 
 
 def finalize_timeout_seconds(*, audio_seconds: float | None = None, capture_timeout_s: float | None = None) -> float:

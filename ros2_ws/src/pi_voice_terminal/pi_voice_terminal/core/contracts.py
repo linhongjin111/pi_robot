@@ -3,8 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .capability_registry import default_capability_registry
 
-SUPPORTED_SKILLS = {"set_led", "servo_wave", "query_status", "set_volume"}
+SUPPORTED_SKILLS = frozenset(
+    capability.legacy_action_name
+    for capability in default_capability_registry().list_function_capabilities()
+    if capability.legacy_action_name
+)
 LED_COLOR_ALIASES = {
     "red": "red",
     "r": "red",

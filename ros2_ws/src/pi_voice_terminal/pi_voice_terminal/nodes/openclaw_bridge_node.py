@@ -30,7 +30,7 @@ class OpenClawBridgeNode(Node):
             String, ASSISTANT_ASR_TEXT_TOPIC, self._handle_asr_text, 10
         )
         self.get_logger().info(
-            "OpenClaw WS endpoint set to "
+            "OpenClaw endpoint set to "
             f"{self._config.openclaw_ws_url}; "
             f"timeout_ms={self._config.openclaw_chat_timeout_ms} "
             f"idle_after_content_ms={self._config.openclaw_idle_after_content_ms}"

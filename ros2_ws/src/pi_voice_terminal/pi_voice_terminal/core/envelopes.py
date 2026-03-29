@@ -68,6 +68,23 @@ class AudioCaptureEnvelope(JsonEnvelope):
 
 
 @dataclass(frozen=True)
+class CaptureRequestEnvelope(JsonEnvelope):
+    session_id: str
+    created_at_ms: int
+    session_started_at_ms: int
+    trigger: str
+    language: str = "auto"
+    prebuffer_source_file: str | None = None
+    interrupt_playback: bool = False
+    wake_ack_text: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: str) -> "CaptureRequestEnvelope":
+        data = json.loads(raw)
+        return cls(**data)
+
+
+@dataclass(frozen=True)
 class AudioSegmentEnvelope(JsonEnvelope):
     session_id: str
     file_path: str
@@ -97,6 +114,40 @@ class AsrTextEnvelope(JsonEnvelope):
 
     @classmethod
     def from_json(cls, raw: str) -> "AsrTextEnvelope":
+        data = json.loads(raw)
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class DialogRequestEnvelope(JsonEnvelope):
+    session_id: str
+    text: str
+    created_at_ms: int
+    session_started_at_ms: int
+    route_type: str
+    gateway_message: str
+    idle_after_content_ms: int
+    trigger: str = "manual"
+    language: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: str) -> "DialogRequestEnvelope":
+        data = json.loads(raw)
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class DialogChunkEnvelope(JsonEnvelope):
+    session_id: str
+    text: str
+    created_at_ms: int
+    session_started_at_ms: int
+    chunk_index: int
+    is_final_chunk: bool = False
+    run_id: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: str) -> "DialogChunkEnvelope":
         data = json.loads(raw)
         return cls(**data)
 
@@ -136,6 +187,30 @@ class DialogReplyEnvelope(JsonEnvelope):
 
 
 @dataclass(frozen=True)
+class ToolCallEnvelope(JsonEnvelope):
+    session_id: str
+    created_at_ms: int
+    session_started_at_ms: int
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    source: str = "session_orchestrator"
+
+    @classmethod
+    def from_json(cls, raw: str) -> "ToolCallEnvelope":
+        data = json.loads(raw)
+        actions = data.get("actions", [])
+        return cls(
+            session_id=data["session_id"],
+            created_at_ms=int(data["created_at_ms"]),
+            session_started_at_ms=int(data["session_started_at_ms"]),
+            actions=actions if isinstance(actions, list) else [],
+            source=str(data.get("source", "session_orchestrator")),
+        )
+
+    def parsed_actions(self) -> list[SkillAction]:
+        return _parse_actions(self.actions)
+
+
+@dataclass(frozen=True)
 class ActionResultEnvelope(JsonEnvelope):
     session_id: str
     created_at_ms: int
@@ -170,6 +245,7 @@ class TtsRequestEnvelope(JsonEnvelope):
     created_at_ms: int
     session_started_at_ms: int
     voice: str | None = None
+    is_final_chunk: bool = True
 
     @classmethod
     def from_json(cls, raw: str) -> "TtsRequestEnvelope":
@@ -213,4 +289,16 @@ class AssistantStateEnvelope(JsonEnvelope):
             reason=reason,
             created_at_ms=now_ms(),
             payload=payload,
+        )
+
+    @classmethod
+    def from_json(cls, raw: str) -> "AssistantStateEnvelope":
+        data = json.loads(raw)
+        return cls(
+            session_id=data.get("session_id"),
+            state_from=str(data.get("state_from", "")),
+            state_to=str(data.get("state_to", "")),
+            reason=str(data.get("reason", "")),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            payload=data.get("payload", {}) if isinstance(data.get("payload"), dict) else {},
         )

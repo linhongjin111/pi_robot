@@ -78,6 +78,14 @@ class EndpointConfig:
     assistant_device_version: str
     assistant_runtime_mode: str
     assistant_wake_word_engine: str
+    wake_word_model_dir: str
+    wake_word_keywords_file: str
+    wake_word_sherpa_provider: str
+    wake_word_sherpa_num_threads: int
+    wake_word_sherpa_keywords_score: float
+    wake_word_sherpa_keywords_threshold: float
+    wake_word_sherpa_max_active_paths: int
+    wake_word_sherpa_num_trailing_blanks: int
     wake_word_template_dir: str
     wake_word_kws_threshold: float
     wake_word_kws_bootstrap_limit: int
@@ -124,8 +132,12 @@ class EndpointConfig:
     wake_word_noise_cooldown_ms: int
     wake_word_window_seconds: int
     wake_word_cooldown_ms: int
+    wake_word_preroll_ms: int
+    wake_word_handoff_ms: int
     wake_word_trailing_silence_ms: int
     wake_word_followup_timeout_seconds: int
+    wake_word_ack_enabled: bool
+    wake_word_ack_text: str
     barge_in_enabled: bool
 
     @classmethod
@@ -145,6 +157,33 @@ class EndpointConfig:
             assistant_wake_word_engine=os.environ.get(
                 "ASSISTANT_WAKE_WORD_ENGINE",
                 "auto",
+            ),
+            wake_word_model_dir=os.environ.get("ASSISTANT_WAKE_MODEL_DIR", "").strip(),
+            wake_word_keywords_file=os.environ.get("ASSISTANT_WAKE_KEYWORDS_FILE", "").strip(),
+            wake_word_sherpa_provider=os.environ.get("ASSISTANT_WAKE_SHERPA_PROVIDER", "cpu").strip()
+            or "cpu",
+            wake_word_sherpa_num_threads=max(
+                1,
+                _read_int_env("ASSISTANT_WAKE_SHERPA_NUM_THREADS", 2),
+            ),
+            wake_word_sherpa_keywords_score=max(
+                0.1,
+                _read_float_env("ASSISTANT_WAKE_SHERPA_KEYWORDS_SCORE", 1.5),
+            ),
+            wake_word_sherpa_keywords_threshold=max(
+                0.05,
+                min(
+                    0.99,
+                    _read_float_env("ASSISTANT_WAKE_SHERPA_KEYWORDS_THRESHOLD", 0.35),
+                ),
+            ),
+            wake_word_sherpa_max_active_paths=max(
+                1,
+                _read_int_env("ASSISTANT_WAKE_SHERPA_MAX_ACTIVE_PATHS", 4),
+            ),
+            wake_word_sherpa_num_trailing_blanks=max(
+                1,
+                _read_int_env("ASSISTANT_WAKE_SHERPA_NUM_TRAILING_BLANKS", 1),
             ),
             wake_word_template_dir=os.environ.get(
                 "ASSISTANT_WAKE_WORD_TEMPLATE_DIR",
@@ -247,12 +286,23 @@ class EndpointConfig:
             ),
             wake_word_window_seconds=_read_int_env("ASSISTANT_WAKE_WORD_WINDOW_SECONDS", 3),
             wake_word_cooldown_ms=_read_int_env("ASSISTANT_WAKE_WORD_COOLDOWN_MS", 2000),
+            wake_word_preroll_ms=max(
+                0,
+                _read_int_env("ASSISTANT_WAKE_PREROLL_MS", 800),
+            ),
+            wake_word_handoff_ms=max(
+                0,
+                _read_int_env("ASSISTANT_WAKE_HANDOFF_MS", 200),
+            ),
             wake_word_trailing_silence_ms=_read_int_env(
                 "ASSISTANT_WAKE_WORD_TRAILING_SILENCE_MS", 1500
             ),
             wake_word_followup_timeout_seconds=_read_int_env(
                 "ASSISTANT_WAKE_WORD_FOLLOWUP_TIMEOUT_SECONDS", 8
             ),
+            wake_word_ack_enabled=_read_bool_env("ASSISTANT_WAKE_ACK_ENABLED", True),
+            wake_word_ack_text=os.environ.get("ASSISTANT_WAKE_ACK_TEXT", "我在，请讲").strip()
+            or "我在，请讲",
             barge_in_enabled=_read_bool_env("ASSISTANT_BARGE_IN_ENABLED", True),
         )
 

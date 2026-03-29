@@ -59,6 +59,33 @@ def test_streaming_asr_session_uses_partial_when_final_missing() -> None:
     assert final.partial_text == "打开窗帘"
 
 
+def test_streaming_asr_session_normalizes_traditional_chinese_to_simplified() -> None:
+    session = StreamingAsrSession(
+        whisper=_FakeWhisperClient(
+            stream=_FakeStreamSession(
+                drain_events=[[WhisperStreamEvent(kind="partial", text="大開紅色的燈", language="zh")]],
+                finish_events=[
+                    WhisperStreamEvent(kind="final", text="大開紅色的燈", language="zh"),
+                    WhisperStreamEvent(kind="end", text="", language="zh"),
+                ],
+            )
+        ),
+        language="zh",
+        sample_rate_hz=16000,
+        channels=1,
+        require_streaming=True,
+    )
+
+    session.open()
+    current = session.poll()
+    final = session.finish(timeout_s=5.0)
+    session.close()
+
+    assert current.text == "大开红色的灯"
+    assert final.text == "大开红色的灯"
+    assert final.partial_text == "大开红色的灯"
+
+
 def test_streaming_asr_session_raises_when_stream_required_and_open_fails() -> None:
     session = StreamingAsrSession(
         whisper=_FakeWhisperClient(error=RuntimeError("ws unavailable")),

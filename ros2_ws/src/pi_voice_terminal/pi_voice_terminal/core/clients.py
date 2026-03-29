@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, time
-from typing import Any
+from typing import Any, Iterator
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -21,6 +23,7 @@ from .device_auth import (
     sign_device_payload,
     store_device_auth_token,
 )
+from .text_normalization import to_simplified_chinese_text
 
 
 class OpenClawGatewayError(RuntimeError):
@@ -37,9 +40,25 @@ class WhisperTranscription:
 
 
 @dataclass(frozen=True)
+class WhisperStreamEvent:
+    kind: str
+    text: str = ""
+    language: str | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class PiperSynthesis:
     audio: bytes
     content_type: str
+
+
+@dataclass(frozen=True)
+class PiperStreamEvent:
+    kind: str
+    audio: bytes = b""
+    sample_rate_hz: int | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -57,6 +76,18 @@ class OpenClawChatResult:
 class OpenClawChatRequest:
     message: str
     idle_after_content_ms: int
+
+
+@dataclass(frozen=True)
+class OpenClawStreamEvent:
+    kind: str
+    run_id: str
+    session_key: str
+    text: str = ""
+    delta: str = ""
+    action: SkillAction | None = None
+    result: OpenClawChatResult | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
 
 
 _THINK_BLOCK_PATTERN = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
@@ -98,6 +129,12 @@ _LOCAL_ACTION_HINTS = (
     "设备状态",
     "系统状态",
 )
+_DEFAULT_GROK2API_MODEL = "grok-4.20-beta"
+_DEFAULT_ASSISTANT_PROMPT = (
+    "你是树莓派语音终端的中文语音助手。"
+    "默认用简洁、自然、适合朗读的中文回答。"
+    "不要输出思考过程，不要输出 Markdown。"
+)
 
 
 def _extract_text_parts(content: Any) -> list[str]:
@@ -120,15 +157,62 @@ def extract_text_from_openclaw_message(message: dict[str, Any] | None) -> str:
     if not isinstance(message, dict):
         return ""
     content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
     parts = _extract_text_parts(content)
     return "\n\n".join(parts).strip()
+
+
+def _parse_tool_call_arguments(arguments: Any) -> dict[str, Any]:
+    if isinstance(arguments, dict):
+        return arguments
+    if not isinstance(arguments, str) or not arguments.strip():
+        return {}
+    try:
+        decoded = json.loads(arguments)
+    except json.JSONDecodeError:
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _extract_actions_from_openai_tool_calls(tool_calls: list[dict[str, Any]]) -> list[SkillAction]:
+    actions: list[SkillAction] = []
+    seen: set[str] = set()
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            continue
+        function = tool_call.get("function") if isinstance(tool_call.get("function"), dict) else {}
+        name = str(function.get("name", "")).strip()
+        if not name:
+            continue
+        action = SkillAction(name=name, arguments=_parse_tool_call_arguments(function.get("arguments")))
+        try:
+            action.validate()
+        except ValueError:
+            continue
+        key = f"{action.name}:{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
+        if key in seen:
+            continue
+        seen.add(key)
+        actions.append(action)
+    return actions
 
 
 def extract_actions_from_tool_events(events: list[dict[str, Any]]) -> list[SkillAction]:
     actions: list[SkillAction] = []
     seen_tool_call_ids: set[str] = set()
+    seen_action_keys: set[str] = set()
     for event in events:
         if not isinstance(event, dict):
+            continue
+        tool_calls = event.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for action in _extract_actions_from_openai_tool_calls(tool_calls):
+                key = f"{action.name}:{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
+                if key in seen_action_keys:
+                    continue
+                seen_action_keys.add(key)
+                actions.append(action)
             continue
         data = event.get("data")
         if not isinstance(data, dict) or data.get("phase") != "start":
@@ -145,6 +229,10 @@ def extract_actions_from_tool_events(events: list[dict[str, Any]]) -> list[Skill
             action.validate()
         except ValueError:
             continue
+        key = f"{action.name}:{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
+        if key in seen_action_keys:
+            continue
+        seen_action_keys.add(key)
         actions.append(action)
         if tool_call_id:
             seen_tool_call_ids.add(tool_call_id)
@@ -154,6 +242,23 @@ def extract_actions_from_tool_events(events: list[dict[str, Any]]) -> list[Skill
 def extract_text_from_response_payload(payload: dict[str, Any] | None) -> str:
     if not isinstance(payload, dict):
         return ""
+
+    choices = payload.get("choices")
+    if isinstance(choices, list):
+        collected: list[str] = []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            message = choice.get("message")
+            if isinstance(message, dict):
+                text = extract_text_from_openclaw_message(message)
+                if text:
+                    collected.append(text)
+            delta = choice.get("delta")
+            if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                collected.append(delta["content"])
+        if collected:
+            return "".join(collected).strip()
 
     message = payload.get("message")
     if isinstance(message, dict):
@@ -212,9 +317,40 @@ def _merge_reply_text(current: str, incoming: str) -> str:
     return f"{current}{next_text}"
 
 
+def _merge_reply_text_with_delta(current: str, incoming: str) -> tuple[str, str]:
+    merged = _merge_reply_text(current, incoming)
+    if merged == current:
+        return merged, ""
+    if merged.startswith(current):
+        return merged, merged[len(current) :]
+    if current and current in merged:
+        offset = merged.find(current) + len(current)
+        return merged, merged[offset:]
+    return merged, incoming.strip()
+
+
+def _http_base_to_ws_url(base_url: str, path: str) -> str:
+    parsed = urlsplit(base_url.rstrip("/"))
+    scheme = "wss" if parsed.scheme == "https" else "ws"
+    normalized_path = path if path.startswith("/") else f"/{path}"
+    return urlunsplit((scheme, parsed.netloc, normalized_path, "", ""))
+
+
 def extract_text_from_agent_stream_payload(payload: dict[str, Any] | None) -> str:
     if not isinstance(payload, dict):
         return ""
+
+    choices = payload.get("choices")
+    if isinstance(choices, list):
+        collected: list[str] = []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta")
+            if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                collected.append(delta["content"])
+        if collected:
+            return "".join(collected)
 
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     text = data.get("text")
@@ -281,7 +417,7 @@ def sanitize_spoken_reply_text(text: str) -> str:
 
 
 def _looks_like_local_action_request(text: str) -> bool:
-    request = (text or "").strip().casefold()
+    request = to_simplified_chinese_text((text or "").strip()).casefold()
     if not request:
         return False
     return any(hint.casefold() in request for hint in _LOCAL_ACTION_HINTS)
@@ -372,9 +508,120 @@ def merge_actions(*action_groups: list[SkillAction]) -> list[SkillAction]:
     return merged
 
 
+class WhisperStreamSession:
+    def __init__(
+        self,
+        ws_url: str,
+        *,
+        timeout_s: float,
+        language: str | None,
+        sample_rate_hz: int,
+        channels: int,
+    ) -> None:
+        self._ws_url = ws_url
+        self._timeout_s = timeout_s
+        self._language = language
+        self._sample_rate_hz = sample_rate_hz
+        self._channels = channels
+        self._ws_context = None
+        self._ws = None
+        self._end_sent = False
+
+    def __enter__(self) -> "WhisperStreamSession":
+        self._ws_context = ws_connect(
+            self._ws_url,
+            open_timeout=self._timeout_s,
+            close_timeout=1.0,
+            max_size=10 * 1024 * 1024,
+        )
+        self._ws = self._ws_context.__enter__()
+        self._ws.send(
+            json.dumps(
+                {
+                    "type": "start",
+                    "language": self._language,
+                    "sample_rate_hz": self._sample_rate_hz,
+                    "channels": self._channels,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._ws_context is None:
+            return False
+        return bool(self._ws_context.__exit__(exc_type, exc, tb))
+
+    def send_audio(self, pcm_bytes: bytes) -> None:
+        if not pcm_bytes:
+            return
+        if self._ws is None:
+            raise RuntimeError("whisper stream session is not open")
+        self._ws.send(pcm_bytes)
+
+    def drain_events(self, *, timeout_s: float = 0.0) -> list[WhisperStreamEvent]:
+        if self._ws is None:
+            raise RuntimeError("whisper stream session is not open")
+
+        events: list[WhisperStreamEvent] = []
+        first_timeout = max(0.0, timeout_s)
+        while True:
+            try:
+                raw_frame = self._ws.recv(timeout=first_timeout if not events else 0.0)
+            except TimeoutError:
+                break
+            events.append(_parse_whisper_stream_event(raw_frame))
+        return events
+
+    def finish(self, *, timeout_s: float | None = None) -> list[WhisperStreamEvent]:
+        if self._ws is None:
+            raise RuntimeError("whisper stream session is not open")
+        if not self._end_sent:
+            self._ws.send(json.dumps({"type": "end"}))
+            self._end_sent = True
+
+        deadline = monotonic() + (timeout_s if timeout_s is not None else self._timeout_s)
+        events: list[WhisperStreamEvent] = []
+        while monotonic() < deadline:
+            remaining = max(0.1, deadline - monotonic())
+            try:
+                raw_frame = self._ws.recv(timeout=remaining)
+            except TimeoutError as exc:
+                raise TimeoutError("timed out waiting for whisper stream final result") from exc
+            event = _parse_whisper_stream_event(raw_frame)
+            events.append(event)
+            if event.kind == "end":
+                return events
+        raise TimeoutError("timed out waiting for whisper stream end event")
+
+
+def _parse_whisper_stream_event(raw_frame: str | bytes) -> WhisperStreamEvent:
+    if isinstance(raw_frame, bytes):
+        raise RuntimeError("unexpected binary frame from whisper stream")
+    payload = json.loads(raw_frame)
+    if not isinstance(payload, dict):
+        raise RuntimeError("whisper stream frame must be a JSON object")
+
+    event_type = str(payload.get("type", "")).strip().lower()
+    if event_type == "error":
+        raise RuntimeError(str(payload.get("message", "whisper stream failed")))
+
+    text = payload.get("text")
+    language = payload.get("language")
+    return WhisperStreamEvent(
+        kind=event_type or "unknown",
+        text=to_simplified_chinese_text(text.strip()) if isinstance(text, str) else "",
+        language=language if isinstance(language, str) else None,
+        payload=payload,
+    )
+
+
 class WhisperHttpClient:
     def __init__(self, base_url: str, timeout_s: float = 60.0) -> None:
-        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_s)
+        self._base_url = base_url.rstrip("/")
+        self._timeout_s = timeout_s
+        self._client = httpx.Client(base_url=self._base_url, timeout=timeout_s)
 
     def transcribe_file(self, file_path: str, *, language: str | None = None) -> WhisperTranscription:
         path = Path(file_path)
@@ -390,33 +637,50 @@ class WhisperHttpClient:
         response.raise_for_status()
 
         if "application/json" not in response.headers.get("content-type", ""):
-            text = response.text.strip()
+            text = to_simplified_chinese_text(response.text.strip())
             return WhisperTranscription(text=text, raw={"text": text})
 
         payload = response.json()
         text = ""
         if isinstance(payload, dict):
             if isinstance(payload.get("text"), str):
-                text = payload["text"].strip()
+                text = to_simplified_chinese_text(payload["text"].strip())
             elif isinstance(payload.get("result"), str):
-                text = payload["result"].strip()
+                text = to_simplified_chinese_text(payload["result"].strip())
             elif isinstance(payload.get("segments"), list):
-                text = " ".join(
+                text = to_simplified_chinese_text(" ".join(
                     str(segment.get("text", "")).strip()
                     for segment in payload["segments"]
                     if isinstance(segment, dict)
-                ).strip()
+                ).strip())
             language = payload.get("language") if isinstance(payload.get("language"), str) else language
         else:
-            text = str(payload).strip()
+            text = to_simplified_chinese_text(str(payload).strip())
             payload = {"text": text}
 
         return WhisperTranscription(text=text, language=language, raw=payload)
 
+    def stream_transcribe(
+        self,
+        *,
+        language: str | None,
+        sample_rate_hz: int,
+        channels: int = 1,
+    ) -> WhisperStreamSession:
+        return WhisperStreamSession(
+            _http_base_to_ws_url(self._base_url, "/ws"),
+            timeout_s=self._timeout_s,
+            language=language if language and language != "auto" else None,
+            sample_rate_hz=sample_rate_hz,
+            channels=channels,
+        )
+
 
 class PiperHttpClient:
     def __init__(self, base_url: str, timeout_s: float = 60.0) -> None:
-        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout_s)
+        self._base_url = base_url.rstrip("/")
+        self._timeout_s = timeout_s
+        self._client = httpx.Client(base_url=self._base_url, timeout=timeout_s)
 
     def synthesize(self, text: str, *, voice: str | None = None) -> PiperSynthesis:
         payload: dict[str, Any] = {"text": text}
@@ -429,6 +693,40 @@ class PiperHttpClient:
             audio=response.content,
             content_type=response.headers.get("content-type", "audio/wav"),
         )
+
+    def stream_synthesize(self, text: str, *, voice: str | None = None) -> Iterator[PiperStreamEvent]:
+        with ws_connect(
+            _http_base_to_ws_url(self._base_url, "/ws"),
+            open_timeout=self._timeout_s,
+            close_timeout=1.0,
+            max_size=10 * 1024 * 1024,
+        ) as ws:
+            ws.send(json.dumps({"text": text, "voice": voice}, ensure_ascii=False))
+            while True:
+                raw_frame = ws.recv(timeout=self._timeout_s)
+                if isinstance(raw_frame, bytes):
+                    yield PiperStreamEvent(kind="audio", audio=raw_frame)
+                    continue
+
+                payload = json.loads(raw_frame)
+                if not isinstance(payload, dict):
+                    raise RuntimeError("piper stream frame must be a JSON object")
+
+                event_type = str(payload.get("type", "")).strip().lower()
+                if event_type == "error":
+                    raise RuntimeError(str(payload.get("message", "piper stream failed")))
+                if event_type == "start":
+                    sample_rate_hz = payload.get("sample_rate_hz")
+                    yield PiperStreamEvent(
+                        kind="start",
+                        sample_rate_hz=int(sample_rate_hz) if isinstance(sample_rate_hz, int | float) else None,
+                        payload=payload,
+                    )
+                    continue
+                if event_type == "end":
+                    yield PiperStreamEvent(kind="end", payload=payload)
+                    return
+                yield PiperStreamEvent(kind=event_type or "unknown", payload=payload)
 
 
 class OpenClawGatewayClient:
@@ -450,7 +748,17 @@ class OpenClawGatewayClient:
         self._timeout_s = timeout_s
         self._idle_after_content_s = max(0.1, idle_after_content_ms / 1000)
         self._client_version = client_version
-        self._device_identity = load_or_create_device_identity(self._state_dir)
+        self._http_mode = self._url.startswith(("http://", "https://"))
+        self._grok2api_model = (
+            os.environ.get("GROK2API_MODEL", _DEFAULT_GROK2API_MODEL).strip()
+            or _DEFAULT_GROK2API_MODEL
+        )
+        self._http_client = (
+            httpx.Client(base_url=self._url.rstrip("/"), timeout=None) if self._http_mode else None
+        )
+        self._device_identity = (
+            None if self._http_mode else load_or_create_device_identity(self._state_dir)
+        )
 
     def send_chat(
         self,
@@ -461,6 +769,48 @@ class OpenClawGatewayClient:
         timeout_ms: int = 30000,
         idle_after_content_ms: int | None = None,
     ) -> OpenClawChatResult:
+        if self._http_mode:
+            return self._send_chat_http(
+                session_key=session_key,
+                message=message,
+                idempotency_key=idempotency_key,
+                timeout_ms=timeout_ms,
+            )
+
+        final_result: OpenClawChatResult | None = None
+        for event in self.stream_chat(
+            session_key=session_key,
+            message=message,
+            idempotency_key=idempotency_key,
+            timeout_ms=timeout_ms,
+            idle_after_content_ms=idle_after_content_ms,
+        ):
+            if event.kind == "final" and event.result is not None:
+                final_result = event.result
+
+        if final_result is None:
+            raise TimeoutError(f"Timed out waiting for OpenClaw response for session {session_key}")
+        return final_result
+
+    def stream_chat(
+        self,
+        *,
+        session_key: str,
+        message: str,
+        idempotency_key: str | None = None,
+        timeout_ms: int = 30000,
+        idle_after_content_ms: int | None = None,
+    ) -> Iterator[OpenClawStreamEvent]:
+        if self._http_mode:
+            yield from self._stream_chat_http(
+                session_key=session_key,
+                message=message,
+                idempotency_key=idempotency_key,
+                timeout_ms=timeout_ms,
+                idle_after_content_ms=idle_after_content_ms,
+            )
+            return
+
         chat_request_id = uuid4().hex
         connect_request_id: str | None = None
         requested_run_id = idempotency_key or uuid4().hex
@@ -471,13 +821,11 @@ class OpenClawGatewayClient:
         tool_events: list[dict[str, Any]] = []
         latest_reply_text = ""
         last_activity_at: float | None = None
-
         effective_idle_after_content_s = (
             self._idle_after_content_s
             if idle_after_content_ms is None
             else max(0.1, idle_after_content_ms / 1000)
         )
-
         with ws_connect(
             self._url,
             open_timeout=self._timeout_s,
@@ -508,8 +856,8 @@ class OpenClawGatewayClient:
                     if has_partial_content and last_activity_at:
                         break
                     raise
-                frame = json.loads(raw_frame if isinstance(raw_frame, str) else raw_frame.decode("utf-8"))
 
+                frame = json.loads(raw_frame if isinstance(raw_frame, str) else raw_frame.decode("utf-8"))
                 frame_type = frame.get("type")
                 if frame_type == "event":
                     event_name = frame.get("event")
@@ -546,9 +894,21 @@ class OpenClawGatewayClient:
                                 observed_run_id = payload_run_id.strip()
                             reply_text = extract_text_from_response_payload(payload)
                             if reply_text:
-                                latest_reply_text = _merge_reply_text(latest_reply_text, reply_text)
+                                latest_reply_text, delta = _merge_reply_text_with_delta(
+                                    latest_reply_text,
+                                    reply_text,
+                                )
                                 latest_chat_event = payload
                                 last_activity_at = monotonic()
+                                if delta:
+                                    yield OpenClawStreamEvent(
+                                        kind="assistant_text",
+                                        run_id=observed_run_id,
+                                        session_key=session_key,
+                                        text=latest_reply_text,
+                                        delta=delta,
+                                        payload=payload,
+                                    )
                             if state == "final":
                                 final_chat_event = payload
                                 if tool_events and last_activity_at is None:
@@ -569,9 +929,21 @@ class OpenClawGatewayClient:
                                 observed_run_id = payload_run_id.strip()
                             text = extract_text_from_agent_stream_payload(payload)
                             if text:
-                                latest_reply_text = _merge_reply_text(latest_reply_text, text)
+                                latest_reply_text, delta = _merge_reply_text_with_delta(
+                                    latest_reply_text,
+                                    text,
+                                )
                                 last_activity_at = monotonic()
                                 latest_chat_event = payload
+                                if delta:
+                                    yield OpenClawStreamEvent(
+                                        kind="assistant_text",
+                                        run_id=observed_run_id,
+                                        session_key=session_key,
+                                        text=latest_reply_text,
+                                        delta=delta,
+                                        payload=payload,
+                                    )
 
                 elif frame_type == "res":
                     response_id = frame.get("id")
@@ -626,8 +998,20 @@ class OpenClawGatewayClient:
                         final_response = payload
                         reply_text = extract_text_from_response_payload(payload)
                         if reply_text:
-                            latest_reply_text = _merge_reply_text(latest_reply_text, reply_text)
+                            latest_reply_text, delta = _merge_reply_text_with_delta(
+                                latest_reply_text,
+                                reply_text,
+                            )
                             last_activity_at = monotonic()
+                            if delta:
+                                yield OpenClawStreamEvent(
+                                    kind="assistant_text",
+                                    run_id=observed_run_id,
+                                    session_key=session_key,
+                                    text=latest_reply_text,
+                                    delta=delta,
+                                    payload=payload,
+                                )
 
                 if final_chat_event is not None and (latest_reply_text or tool_events):
                     if last_activity_at is None:
@@ -636,19 +1020,20 @@ class OpenClawGatewayClient:
         if final_response is None and final_chat_event is None and not latest_reply_text and not tool_events:
             raise TimeoutError(f"Timed out waiting for OpenClaw response for session {session_key}")
 
+        actions = extract_actions_from_tool_events(tool_events)
         reply_text = extract_text_from_openclaw_message(
             final_chat_event.get("message") if final_chat_event else None
         )
         if not reply_text:
             reply_text = latest_reply_text or extract_text_from_response_payload(final_response)
 
-        actions = extract_actions_from_tool_events(tool_events)
         structured_reply = extract_structured_reply_from_text(reply_text)
         if structured_reply is not None:
             structured_reply_text, structured_actions = structured_reply
             reply_text = structured_reply_text or reply_text
             actions = merge_actions(actions, structured_actions)
-        return OpenClawChatResult(
+
+        result = OpenClawChatResult(
             run_id=observed_run_id,
             session_key=session_key,
             reply_text=reply_text,
@@ -656,6 +1041,201 @@ class OpenClawGatewayClient:
             final_response=final_response or {},
             final_chat_event=final_chat_event or latest_chat_event or {},
             tool_events=tool_events,
+        )
+        yield OpenClawStreamEvent(
+            kind="final",
+            run_id=observed_run_id,
+            session_key=session_key,
+            text=reply_text,
+            result=result,
+            payload=result.final_chat_event,
+        )
+
+    def _send_chat_http(
+        self,
+        *,
+        session_key: str,
+        message: str,
+        idempotency_key: str | None,
+        timeout_ms: int,
+    ) -> OpenClawChatResult:
+        requested_run_id = idempotency_key or uuid4().hex
+        try:
+            response = self._http_client.post(  # type: ignore[union-attr]
+                "/v1/chat/completions",
+                headers=self._build_http_headers(),
+                json=self._build_http_chat_payload(message=message, stream=False),
+                timeout=max(1.0, timeout_ms / 1000),
+            )
+            self._raise_for_http_status(response)
+        except httpx.TimeoutException as exc:
+            raise TimeoutError(f"Timed out waiting for grok2api response for session {session_key}") from exc
+
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise OpenClawGatewayError("grok2api returned an unexpected response body")
+
+        observed_run_id = str(payload.get("id", requested_run_id)).strip() or requested_run_id
+        reply_text = extract_text_from_response_payload(payload)
+        actions = extract_actions_from_tool_events(
+            [{"tool_calls": self._extract_tool_calls_from_payload(payload)}]
+        )
+        structured_reply = extract_structured_reply_from_text(reply_text)
+        if structured_reply is not None:
+            structured_reply_text, structured_actions = structured_reply
+            reply_text = structured_reply_text or reply_text
+            actions = merge_actions(actions, structured_actions)
+
+        return OpenClawChatResult(
+            run_id=observed_run_id,
+            session_key=session_key,
+            reply_text=reply_text,
+            actions=actions,
+            final_response=payload,
+            final_chat_event=payload,
+            tool_events=[{"tool_calls": self._extract_tool_calls_from_payload(payload)}],
+        )
+
+    def _stream_chat_http(
+        self,
+        *,
+        session_key: str,
+        message: str,
+        idempotency_key: str | None,
+        timeout_ms: int,
+        idle_after_content_ms: int | None,
+    ) -> Iterator[OpenClawStreamEvent]:
+        requested_run_id = idempotency_key or uuid4().hex
+        observed_run_id = requested_run_id
+        latest_reply_text = ""
+        tool_calls_by_index: dict[int, dict[str, Any]] = {}
+        yielded_action_keys: set[str] = set()
+        final_response: dict[str, Any] | None = None
+        effective_idle_after_content_s = (
+            self._idle_after_content_s
+            if idle_after_content_ms is None
+            else max(0.1, idle_after_content_ms / 1000)
+        )
+        effective_timeout_s = max(1.0, timeout_ms / 1000)
+
+        try:
+            with self._http_client.stream(  # type: ignore[union-attr]
+                "POST",
+                "/v1/chat/completions",
+                headers=self._build_http_headers(),
+                json=self._build_http_chat_payload(message=message, stream=True),
+                timeout=httpx.Timeout(
+                    connect=min(self._timeout_s, effective_timeout_s),
+                    read=max(effective_timeout_s, effective_idle_after_content_s + 1.0),
+                    write=min(self._timeout_s, effective_timeout_s),
+                    pool=min(self._timeout_s, effective_timeout_s),
+                ),
+            ) as response:
+                self._raise_for_http_status(response)
+                deadline = monotonic() + effective_timeout_s
+
+                for raw_line in response.iter_lines():
+                    if monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"Timed out waiting for grok2api stream for session {session_key}"
+                        )
+                    if raw_line is None:
+                        continue
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+
+                    payload_text = line[5:].strip()
+                    if payload_text == "[DONE]":
+                        break
+
+                    payload = json.loads(payload_text)
+                    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                        error = payload["error"]
+                        raise OpenClawGatewayError(
+                            str(error.get("message", "grok2api stream failed")),
+                            details=error,
+                        )
+                    if not isinstance(payload, dict):
+                        continue
+
+                    final_response = payload
+                    observed_run_id = str(payload.get("id", observed_run_id)).strip() or observed_run_id
+                    choices = payload.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        latest_reply_text, delta_text = _merge_reply_text_with_delta(
+                            latest_reply_text,
+                            content,
+                        )
+                        if delta_text:
+                            yield OpenClawStreamEvent(
+                                kind="assistant_text",
+                                run_id=observed_run_id,
+                                session_key=session_key,
+                                text=latest_reply_text,
+                                delta=delta_text,
+                                payload=payload,
+                            )
+
+                    tool_call_chunks = delta.get("tool_calls")
+                    if isinstance(tool_call_chunks, list):
+                        self._merge_http_tool_call_chunks(tool_calls_by_index, tool_call_chunks)
+                        for action in extract_actions_from_tool_events(
+                            [{"tool_calls": self._snapshot_http_tool_calls(tool_calls_by_index)}]
+                        ):
+                            action_key = (
+                                f"{action.name}:"
+                                f"{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
+                            )
+                            if action_key in yielded_action_keys:
+                                continue
+                            yielded_action_keys.add(action_key)
+                            yield OpenClawStreamEvent(
+                                kind="tool_action",
+                                run_id=observed_run_id,
+                                session_key=session_key,
+                                action=action,
+                                payload=payload,
+                            )
+        except httpx.TimeoutException as exc:
+            raise TimeoutError(f"Timed out waiting for grok2api stream for session {session_key}") from exc
+
+        if final_response is None and not latest_reply_text and not tool_calls_by_index:
+            raise TimeoutError(f"Timed out waiting for grok2api response for session {session_key}")
+
+        actions = extract_actions_from_tool_events(
+            [{"tool_calls": self._snapshot_http_tool_calls(tool_calls_by_index)}]
+        )
+        structured_reply = extract_structured_reply_from_text(latest_reply_text)
+        if structured_reply is not None:
+            structured_reply_text, structured_actions = structured_reply
+            latest_reply_text = structured_reply_text or latest_reply_text
+            actions = merge_actions(actions, structured_actions)
+
+        result = OpenClawChatResult(
+            run_id=observed_run_id,
+            session_key=session_key,
+            reply_text=latest_reply_text,
+            actions=actions,
+            final_response=final_response or {},
+            final_chat_event=final_response or {},
+            tool_events=[{"tool_calls": self._snapshot_http_tool_calls(tool_calls_by_index)}]
+            if tool_calls_by_index
+            else [],
+        )
+        yield OpenClawStreamEvent(
+            kind="final",
+            run_id=observed_run_id,
+            session_key=session_key,
+            text=latest_reply_text,
+            result=result,
+            payload=result.final_chat_event,
         )
 
     def _build_connect_params(self, *, nonce: str) -> dict[str, Any]:
@@ -717,3 +1297,103 @@ class OpenClawGatewayClient:
             },
             **({"auth": auth} if auth else {}),
         }
+
+    def _build_http_headers(self) -> dict[str, str]:
+        if not self._token:
+            raise OpenClawGatewayError("grok2api api key is not configured")
+        return {
+            "Authorization": f"Bearer {self._token}",
+            "Content-Type": "application/json",
+        }
+
+    def _build_http_chat_payload(self, *, message: str, stream: bool) -> dict[str, Any]:
+        return {
+            "model": self._grok2api_model,
+            "messages": [
+                # Use the widely supported system role for OpenAI-compatible HTTP backends.
+                {"role": "system", "content": _DEFAULT_ASSISTANT_PROMPT},
+                {"role": "user", "content": message},
+            ],
+            "stream": stream,
+            "reasoning_effort": "none",
+        }
+
+    def _raise_for_http_status(self, response: httpx.Response) -> None:
+        if response.is_success:
+            return
+
+        details: dict[str, Any] = {"status_code": response.status_code}
+        message = f"grok2api request failed with status {response.status_code}"
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            details["payload"] = payload
+            error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+            message = str(error.get("message", message))
+        elif response.text.strip():
+            details["body"] = response.text.strip()
+            message = response.text.strip()
+        raise OpenClawGatewayError(message, details=details)
+
+    def _extract_tool_calls_from_payload(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        choices = payload.get("choices")
+        if not isinstance(choices, list):
+            return []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+            tool_calls = message.get("tool_calls")
+            if isinstance(tool_calls, list):
+                return [tool_call for tool_call in tool_calls if isinstance(tool_call, dict)]
+        return []
+
+    def _merge_http_tool_call_chunks(
+        self,
+        tool_calls_by_index: dict[int, dict[str, Any]],
+        tool_call_chunks: list[dict[str, Any]],
+    ) -> None:
+        for chunk in tool_call_chunks:
+            if not isinstance(chunk, dict):
+                continue
+            index = chunk.get("index")
+            if not isinstance(index, int):
+                continue
+            existing = tool_calls_by_index.setdefault(
+                index,
+                {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                },
+            )
+            if isinstance(chunk.get("id"), str):
+                existing["id"] = _merge_reply_text(str(existing.get("id", "")), chunk["id"])
+            if isinstance(chunk.get("type"), str):
+                existing["type"] = chunk["type"]
+            function = chunk.get("function") if isinstance(chunk.get("function"), dict) else {}
+            existing_function = (
+                existing.get("function") if isinstance(existing.get("function"), dict) else {}
+            )
+            name = function.get("name")
+            if isinstance(name, str):
+                existing_function["name"] = _merge_reply_text(
+                    str(existing_function.get("name", "")),
+                    name,
+                )
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                existing_function["arguments"] = _merge_reply_text(
+                    str(existing_function.get("arguments", "")),
+                    arguments,
+                )
+            existing["function"] = existing_function
+
+    def _snapshot_http_tool_calls(self, tool_calls_by_index: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            tool_calls_by_index[index]
+            for index in sorted(tool_calls_by_index.keys())
+            if isinstance(tool_calls_by_index[index], dict)
+        ]

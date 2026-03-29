@@ -13,6 +13,7 @@ from ..core.envelopes import (
     AsrTextEnvelope,
     AudioCaptureEnvelope,
     AudioSegmentEnvelope,
+    DialogChunkEnvelope,
     DialogReplyEnvelope,
     PlaybackStateEnvelope,
 )
@@ -21,6 +22,7 @@ from ..core.topics import (
     ASSISTANT_AUDIO_CAPTURE_TOPIC,
     ASSISTANT_ASR_TEXT_TOPIC,
     ASSISTANT_AUDIO_SEGMENT_TOPIC,
+    ASSISTANT_DIALOG_CHUNK_TOPIC,
     ASSISTANT_DIALOG_REPLY_TOPIC,
     ASSISTANT_PLAYBACK_STATE_TOPIC,
     ASSISTANT_WAKE_EVENT_TOPIC,
@@ -45,6 +47,9 @@ class MetricsNode(Node):
         )
         self._dialog_subscription = self.create_subscription(
             String, ASSISTANT_DIALOG_REPLY_TOPIC, self._handle_dialog_reply, 10
+        )
+        self._dialog_chunk_subscription = self.create_subscription(
+            String, ASSISTANT_DIALOG_CHUNK_TOPIC, self._handle_dialog_chunk, 10
         )
         self._action_subscription = self.create_subscription(
             String, ASSISTANT_ACTION_RESULT_TOPIC, self._handle_action_result, 10
@@ -130,6 +135,18 @@ class MetricsNode(Node):
                 "latency_ms": envelope.latency_ms,
                 "action_count": len(envelope.actions),
                 "error": envelope.error,
+            }
+        )
+
+    def _handle_dialog_chunk(self, msg: String) -> None:
+        envelope = DialogChunkEnvelope.from_json(msg.data)
+        self._log_metric(
+            {
+                "metric": "dialog_chunk",
+                "session_id": envelope.session_id,
+                "chunk_index": envelope.chunk_index,
+                "text_chars": len(envelope.text),
+                "is_final_chunk": envelope.is_final_chunk,
             }
         )
 

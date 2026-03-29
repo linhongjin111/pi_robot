@@ -1,0 +1,23 @@
+from pi_voice_terminal.nodes.voice_terminal_node import build_runtime_nodes
+from pi_voice_terminal.runtime_topology import default_runtime_node_specs
+
+
+def test_default_runtime_node_specs_match_architecture_order() -> None:
+    specs = default_runtime_node_specs()
+
+    assert [spec.executable for spec in specs] == [
+        "wake_word_node",
+        "session_orchestrator_node",
+        "audio_frontend_node",
+        "llm_router_node",
+        "tool_hub_node",
+        "tts_bridge_node",
+        "metrics_node",
+    ]
+    assert all(spec.executable != "voice_terminal_node" for spec in specs)
+
+
+def test_voice_terminal_host_builds_default_runtime_nodes_from_shared_topology() -> None:
+    built = build_runtime_nodes(factory=lambda spec: spec.executable)
+
+    assert built == [spec.executable for spec in default_runtime_node_specs()]

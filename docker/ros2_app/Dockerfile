@@ -19,11 +19,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-rmw-cyclonedds-cpp \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python3 -m pip install --no-cache-dir --break-system-packages \
+RUN PIP_DEFAULT_TIMEOUT=180 python3 -m pip install --retries 5 --no-cache-dir --break-system-packages \
+    click \
     cryptography \
     gpiozero \
     httpx \
     numpy \
+    opencc-python-reimplemented \
+    pypinyin \
+    sentencepiece \
+    sherpa-onnx \
     webrtcvad-wheels \
     websockets
 
