@@ -96,6 +96,10 @@ class EndpointConfig:
     openclaw_client_state_dir: str
     grok2api_chat_timeout_ms: int
     grok2api_idle_after_content_ms: int
+    llm_provider_order: tuple[str, ...]
+    llm_retry_attempts: int
+    llm_circuit_breaker_threshold: int
+    llm_circuit_breaker_cooldown_seconds: int
     asr_require_streaming: bool
     piper_base_url: str
     assistant_log_dir: str
@@ -224,6 +228,16 @@ class EndpointConfig:
                     "GROK2API_IDLE_AFTER_CONTENT_MS",
                     _read_int_env("OPENCLAW_IDLE_AFTER_CONTENT_MS", 600),
                 ),
+            ),
+            llm_provider_order=_read_csv_env("ASSISTANT_LLM_PROVIDER_ORDER") or ("openclaw_ws",),
+            llm_retry_attempts=max(1, _read_int_env("ASSISTANT_LLM_RETRY_ATTEMPTS", 2)),
+            llm_circuit_breaker_threshold=max(
+                1,
+                _read_int_env("ASSISTANT_LLM_CIRCUIT_BREAKER_THRESHOLD", 3),
+            ),
+            llm_circuit_breaker_cooldown_seconds=max(
+                1,
+                _read_int_env("ASSISTANT_LLM_CIRCUIT_BREAKER_COOLDOWN_SECONDS", 30),
             ),
             asr_require_streaming=_read_bool_env("ASSISTANT_ASR_REQUIRE_STREAMING", True),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),

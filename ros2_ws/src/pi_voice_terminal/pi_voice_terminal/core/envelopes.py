@@ -161,7 +161,10 @@ class DialogReplyEnvelope(JsonEnvelope):
     latency_ms: int
     actions: list[dict[str, Any]] = field(default_factory=list)
     run_id: str | None = None
+    provider: str | None = None
+    fallback_reason: str | None = None
     error: str | None = None
+    error_code: str | None = None
 
     @classmethod
     def from_json(cls, raw: str) -> "DialogReplyEnvelope":
@@ -175,7 +178,10 @@ class DialogReplyEnvelope(JsonEnvelope):
             latency_ms=int(data["latency_ms"]),
             actions=actions if isinstance(actions, list) else [],
             run_id=data.get("run_id"),
+            provider=data.get("provider"),
+            fallback_reason=data.get("fallback_reason"),
             error=data.get("error"),
+            error_code=data.get("error_code"),
         )
 
     def to_dialog_reply(self) -> DialogReply:

@@ -11,11 +11,13 @@ from pi_voice_terminal.core.capability_registry import (
     CapabilityRegistry,
     default_capability_registry,
 )
+from pi_voice_terminal.core.clients import OpenClawChatResult
 from pi_voice_terminal.core.contracts import SkillAction
 from pi_voice_terminal.core.llm_router import LLMRouter
 from pi_voice_terminal.core.local_intent import LocalIntentFastPath
 from pi_voice_terminal.core.session_orchestrator import SessionOrchestrator
 from pi_voice_terminal.core.tool_hub import ToolExecutionTimeoutError, ToolHub, ToolPermissionError
+from pi_voice_terminal.protocols.base import ConnectorErrorCode, ProtocolConnectorError
 
 
 def test_default_capability_registry_remains_single_source_for_tools() -> None:
@@ -232,6 +234,145 @@ def test_llm_router_falls_back_to_local_fast_path_when_remote_call_fails() -> No
     assert result.reply.reply_text == "好的，已打开绿灯。"
     assert [action.name for action in result.reply.actions] == ["set_led"]
     assert result.reply.actions[0].arguments == {"on": True, "color": "green"}
+
+
+def test_llm_router_retries_retryable_provider_error_before_succeeding() -> None:
+    class FlakyConnector:
+        connector_name = "primary"
+        supports_streaming = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def send_chat(self, **kwargs):
+            del kwargs
+            self.calls += 1
+            if self.calls == 1:
+                raise ProtocolConnectorError(
+                    connector_name=self.connector_name,
+                    error_code=ConnectorErrorCode.UNAVAILABLE.value,
+                    message="gateway warming up",
+                    retryable=True,
+                )
+            return OpenClawChatResult(
+                run_id="run-1",
+                session_key="assistant:s1",
+                reply_text="你好",
+                actions=[],
+            )
+
+        def stream_chat(self, **kwargs):
+            del kwargs
+            return iter(())
+
+    connector = FlakyConnector()
+    router = LLMRouter(connector, retry_attempts=2)
+
+    selection = router.select_route("你是谁", session_id="s1")
+    result = router.complete_dialog(session_id="s1", selection=selection, timeout_ms=1000)
+
+    assert connector.calls == 2
+    assert result.provider_name == "primary"
+    assert result.attempt_count == 2
+    assert result.reply.reply_text == "你好"
+
+
+def test_llm_router_uses_backup_provider_when_primary_circuit_is_open() -> None:
+    class FailingConnector:
+        connector_name = "primary"
+        supports_streaming = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def send_chat(self, **kwargs):
+            del kwargs
+            self.calls += 1
+            raise ProtocolConnectorError(
+                connector_name=self.connector_name,
+                error_code=ConnectorErrorCode.UNAVAILABLE.value,
+                message="gateway offline",
+                retryable=True,
+            )
+
+        def stream_chat(self, **kwargs):
+            del kwargs
+            return iter(())
+
+    class BackupConnector:
+        connector_name = "backup"
+        supports_streaming = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def send_chat(self, **kwargs):
+            del kwargs
+            self.calls += 1
+            return OpenClawChatResult(
+                run_id=f"run-{self.calls}",
+                session_key="assistant:s1",
+                reply_text="备用 provider 回复",
+                actions=[],
+            )
+
+        def stream_chat(self, **kwargs):
+            del kwargs
+            return iter(())
+
+    primary = FailingConnector()
+    backup = BackupConnector()
+    router = LLMRouter(
+        [primary, backup],
+        retry_attempts=1,
+        circuit_breaker_threshold=1,
+        circuit_breaker_cooldown_s=60,
+        provider_order=("primary", "backup"),
+    )
+
+    selection = router.select_route("你是谁", session_id="s1")
+    first = router.complete_dialog(session_id="s1", selection=selection, timeout_ms=1000)
+    second = router.complete_dialog(session_id="s1", selection=selection, timeout_ms=1000)
+
+    assert first.provider_name == "backup"
+    assert second.provider_name == "backup"
+    assert primary.calls == 1
+    assert backup.calls == 2
+
+
+def test_llm_router_reports_fallback_reason_when_it_drops_to_local_intent() -> None:
+    class DeadConnector:
+        connector_name = "primary"
+        supports_streaming = True
+
+        def send_chat(self, **kwargs):
+            del kwargs
+            raise ProtocolConnectorError(
+                connector_name=self.connector_name,
+                error_code=ConnectorErrorCode.UNAVAILABLE.value,
+                message="gateway offline",
+                retryable=False,
+            )
+
+        def stream_chat(self, **kwargs):
+            del kwargs
+            return iter(())
+
+    router = LLMRouter(
+        DeadConnector(),
+        local_intent=LocalIntentFastPath(),
+        enable_fast_path=False,
+        retry_attempts=1,
+    )
+
+    selection = router.select_route("打开绿灯", session_id="s1")
+    result = router.complete_dialog(session_id="s1", selection=selection, timeout_ms=1000)
+
+    assert result.route_type == "local_fallback"
+    assert result.provider_name == "local_fast_path"
+    assert result.fallback_reason == ConnectorErrorCode.UNAVAILABLE.value
+    assert result.error_code == ConnectorErrorCode.UNAVAILABLE.value
+    assert [action.name for action in result.reply.actions] == ["set_led"]
 
 
 def test_session_orchestrator_returns_empty_reply_plan_for_blank_text() -> None:

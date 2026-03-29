@@ -24,17 +24,24 @@ class LlmRouterNode(Node):
         super().__init__("llm_router_node")
         self._config = EndpointConfig.from_env()
         self._router = LLMRouter(
-            OpenClawWsConnector(
-                OpenClawGatewayClient(
-                    self._config.openclaw_ws_url,
-                    token=self._config.openclaw_token,
-                    state_dir=self._config.openclaw_client_state_dir,
-                    idle_after_content_ms=self._config.openclaw_idle_after_content_ms,
-                    client_version=self._config.assistant_device_version,
+            [
+                OpenClawWsConnector(
+                    OpenClawGatewayClient(
+                        self._config.openclaw_ws_url,
+                        token=self._config.openclaw_token,
+                        state_dir=self._config.openclaw_client_state_dir,
+                        idle_after_content_ms=self._config.openclaw_idle_after_content_ms,
+                        client_version=self._config.assistant_device_version,
+                    ),
+                    connector_name="openclaw_ws",
                 )
-            ),
+            ],
             local_intent=None,
             enable_fast_path=False,
+            retry_attempts=self._config.llm_retry_attempts,
+            circuit_breaker_threshold=self._config.llm_circuit_breaker_threshold,
+            circuit_breaker_cooldown_s=float(self._config.llm_circuit_breaker_cooldown_seconds),
+            provider_order=self._config.llm_provider_order,
         )
         self._dialog_chunk_publisher = self.create_publisher(String, ASSISTANT_DIALOG_CHUNK_TOPIC, 10)
         self._dialog_reply_publisher = self.create_publisher(String, ASSISTANT_DIALOG_REPLY_TOPIC, 10)
@@ -89,6 +96,9 @@ class LlmRouterNode(Node):
                     for action in result.reply.actions
                 ],
                 run_id=result.run_id,
+                provider=result.provider_name,
+                fallback_reason=result.fallback_reason,
+                error_code=result.error_code,
             )
         except Exception as exc:
             envelope = DialogReplyEnvelope(
@@ -161,6 +171,16 @@ class LlmRouterNode(Node):
                             for action in event.result.actions
                         ],
                         run_id=event.result.run_id,
+                        provider=(
+                            event.payload.get("provider")
+                            if isinstance(event.payload.get("provider"), str)
+                            else None
+                        ),
+                        fallback_reason=(
+                            event.payload.get("fallback_reason")
+                            if isinstance(event.payload.get("fallback_reason"), str)
+                            else None
+                        ),
                     )
             if final_envelope is None:
                 raise RuntimeError("OpenClaw stream ended without final result")

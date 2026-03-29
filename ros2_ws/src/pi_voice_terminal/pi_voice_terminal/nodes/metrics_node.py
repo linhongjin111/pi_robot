@@ -134,6 +134,9 @@ class MetricsNode(Node):
                 "session_id": envelope.session_id,
                 "latency_ms": envelope.latency_ms,
                 "action_count": len(envelope.actions),
+                "provider": envelope.provider,
+                "fallback_reason": envelope.fallback_reason,
+                "error_code": envelope.error_code,
                 "error": envelope.error,
             }
         )
