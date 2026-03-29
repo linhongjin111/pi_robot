@@ -38,29 +38,15 @@ class SkillAction:
     arguments: dict[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
-        if self.name not in SUPPORTED_SKILLS:
-            raise ValueError(f"Unsupported skill: {self.name}")
+        self.normalized()
 
-        if self.name == "set_led":
-            on = self.arguments.get("on")
-            if not isinstance(on, bool):
-                raise ValueError("set_led requires boolean arguments.on")
-            if "color" in self.arguments and normalize_led_color(self.arguments.get("color")) is None:
-                raise ValueError("set_led optional arguments.color must be red, green, or blue")
-
-        elif self.name == "servo_wave":
-            count = self.arguments.get("count", 1)
-            if not isinstance(count, int) or not 1 <= count <= 3:
-                raise ValueError("servo_wave requires integer arguments.count in [1, 3]")
-
-        elif self.name == "query_status":
-            if self.arguments:
-                raise ValueError("query_status expects an empty arguments object")
-
-        elif self.name == "set_volume":
-            level = self.arguments.get("level")
-            if not isinstance(level, int) or not 0 <= level <= 100:
-                raise ValueError("set_volume requires integer arguments.level in [0, 100]")
+    def normalized(self) -> "SkillAction":
+        capability, normalized_arguments = default_capability_registry().normalize_legacy_action_arguments(
+            self.name,
+            self.arguments,
+        )
+        normalized_name = capability.legacy_action_name or capability.name
+        return SkillAction(name=normalized_name, arguments=normalized_arguments)
 
 
 @dataclass(frozen=True)

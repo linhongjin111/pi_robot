@@ -91,6 +91,14 @@ def test_invalid_led_color_arguments_raise() -> None:
     try:
         action.validate()
     except ValueError as exc:
-        assert "red, green, or blue" in str(exc)
+        assert "red, green, blue" in str(exc)
     else:
         raise AssertionError("Expected invalid action to raise ValueError")
+
+
+def test_skill_action_normalized_uses_registry_rules() -> None:
+    action = SkillAction(name="set_led", arguments={"on": True, "color": "绿色"})
+
+    normalized = action.normalized()
+
+    assert normalized.arguments == {"on": True, "color": "green"}

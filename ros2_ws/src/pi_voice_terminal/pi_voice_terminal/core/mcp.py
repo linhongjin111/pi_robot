@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .capability_registry import CapabilityDefinition, CapabilityRegistry, default_capability_registry
-from .contracts import DialogReply, SkillAction, SkillReceipt, normalize_led_color
+from .contracts import DialogReply, SkillAction, SkillReceipt
 from .skills import LocalActionExecutor
 from .tool_hub import ToolHub
 
@@ -14,28 +14,6 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 
 def _text_content(text: str) -> list[dict[str, str]]:
     return [{"type": "text", "text": text}]
-
-
-def _empty_object_schema() -> dict[str, Any]:
-    return {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False,
-    }
-
-
-def _object_schema(
-    *,
-    properties: dict[str, Any],
-    required: list[str] | None = None,
-) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": required or [],
-        "additionalProperties": False,
-    }
 
 
 @dataclass(frozen=True)
@@ -112,8 +90,7 @@ class DeviceMcpServer:
         return tool.handler(arguments or {})
 
     def execute_skill_action(self, action: SkillAction) -> SkillReceipt:
-        action.validate()
-        return self._execute_with_backend(action)
+        return self._execute_with_backend(action.normalized())
 
     def to_dialog_reply(self, session_id: str, reply_text: str, actions: list[SkillAction]) -> DialogReply:
         return DialogReply(
@@ -191,58 +168,13 @@ class DeviceMcpServer:
         capability: CapabilityDefinition,
         arguments: dict[str, Any],
     ) -> McpToolCallResult:
-        action = self._tool_arguments_to_skill_action(capability, arguments)
+        normalized_arguments = capability.normalize_arguments(arguments)
+        action = SkillAction(
+            name=capability.legacy_action_name or capability.name,
+            arguments=normalized_arguments,
+        )
         receipt = self._execute_with_backend(action)
         return McpToolCallResult(ok=receipt.ok, text=receipt.message, receipt=receipt)
-
-    def _tool_arguments_to_skill_action(
-        self,
-        capability: CapabilityDefinition,
-        arguments: dict[str, Any],
-    ) -> SkillAction:
-        if capability.name == "query_status":
-            if arguments:
-                raise ValueError("self.get_device_status expects an empty arguments object")
-            return SkillAction(name="query_status", arguments={})
-
-        if capability.name == "set_volume":
-            volume = arguments.get("volume")
-            if not isinstance(volume, int) or not 0 <= volume <= 100:
-                raise ValueError("self.audio_speaker.set_volume requires integer volume in [0, 100]")
-            return SkillAction(name="set_volume", arguments={"level": volume})
-
-        if capability.name == "set_led":
-            on = arguments.get("on")
-            if not isinstance(on, bool):
-                raise ValueError("self.light.set_color requires boolean on")
-            color = arguments.get("color")
-            normalized_color = normalize_led_color(color) if color is not None else None
-            if color is not None and normalized_color is None:
-                raise ValueError("self.light.set_color optional color must be red, green, or blue")
-            skill_arguments: dict[str, Any] = {"on": on}
-            if normalized_color is not None:
-                skill_arguments["color"] = normalized_color
-            return SkillAction(name="set_led", arguments=skill_arguments)
-
-        if capability.name == "servo_wave":
-            count = arguments.get("count", 1)
-            if not isinstance(count, int) or not 1 <= count <= 3:
-                raise ValueError("self.servo.wave requires integer count in [1, 3]")
-            return SkillAction(name="servo_wave", arguments={"count": count})
-
-        raise ValueError(f"Unsupported MCP capability: {capability.name}")
-
-    def _skill_arguments_to_tool_arguments(self, action: SkillAction) -> dict[str, Any]:
-        if action.name == "set_volume":
-            return {"volume": action.arguments["level"]}
-        if action.name == "set_led":
-            tool_arguments: dict[str, Any] = {"on": action.arguments["on"]}
-            if "color" in action.arguments:
-                tool_arguments["color"] = action.arguments["color"]
-            return tool_arguments
-        if action.name == "servo_wave":
-            return {"count": action.arguments.get("count", 1)}
-        return {}
 
     def _execute_with_backend(self, action: SkillAction) -> SkillReceipt:
         if self._tool_hub is not None:

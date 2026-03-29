@@ -187,7 +187,7 @@ def _extract_actions_from_openai_tool_calls(tool_calls: list[dict[str, Any]]) ->
             continue
         action = SkillAction(name=name, arguments=_parse_tool_call_arguments(function.get("arguments")))
         try:
-            action.validate()
+            action = action.normalized()
         except ValueError:
             continue
         key = f"{action.name}:{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
@@ -226,7 +226,7 @@ def extract_actions_from_tool_events(events: list[dict[str, Any]]) -> list[Skill
             args = {}
         action = SkillAction(name=name, arguments=args)
         try:
-            action.validate()
+            action = action.normalized()
         except ValueError:
             continue
         key = f"{action.name}:{json.dumps(action.arguments, sort_keys=True, ensure_ascii=False)}"
@@ -485,7 +485,7 @@ def extract_structured_reply_from_text(text: str) -> tuple[str, list[SkillAction
             arguments = {}
         action = SkillAction(name=name.strip(), arguments=arguments)
         try:
-            action.validate()
+            action = action.normalized()
         except ValueError:
             continue
         actions.append(action)

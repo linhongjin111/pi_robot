@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from copy import deepcopy
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 
 def _empty_object_schema() -> dict[str, Any]:
@@ -26,6 +27,106 @@ def _object_schema(
     }
 
 
+def _normalize_led_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    from .contracts import normalize_led_color
+
+    normalized = dict(arguments)
+    color = normalized.get("color")
+    if color is not None:
+        canonical = normalize_led_color(color)
+        if canonical is not None:
+            normalized["color"] = canonical
+    return normalized
+
+
+class CapabilityValidationError(ValueError):
+    pass
+
+
+def _json_type_matches(expected_type: str, value: Any) -> bool:
+    if expected_type == "object":
+        return isinstance(value, dict)
+    if expected_type == "array":
+        return isinstance(value, list)
+    if expected_type == "string":
+        return isinstance(value, str)
+    if expected_type == "boolean":
+        return isinstance(value, bool)
+    if expected_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return True
+
+
+def _validate_against_schema(value: Any, schema: dict[str, Any], *, path: str) -> Any:
+    expected_type = str(schema.get("type", "")).strip()
+    if expected_type:
+        if not _json_type_matches(expected_type, value):
+            raise CapabilityValidationError(f"{path} must be {expected_type}")
+
+    if expected_type == "object":
+        properties = schema.get("properties", {})
+        if not isinstance(properties, dict):
+            properties = {}
+        required = schema.get("required", [])
+        if not isinstance(required, list):
+            required = []
+
+        normalized_object: dict[str, Any] = {}
+        if schema.get("additionalProperties", True) is False:
+            unknown = sorted(key for key in value if key not in properties)
+            if unknown:
+                raise CapabilityValidationError(
+                    f"{path} contains unsupported field(s): {', '.join(unknown)}"
+                )
+
+        for key, property_schema in properties.items():
+            if key in value:
+                if not isinstance(property_schema, dict):
+                    property_schema = {}
+                normalized_object[key] = _validate_against_schema(
+                    value[key],
+                    property_schema,
+                    path=f"{path}.{key}",
+                )
+                continue
+            if "default" in property_schema:
+                normalized_object[key] = deepcopy(property_schema["default"])
+
+        missing = [key for key in required if key not in normalized_object]
+        if missing:
+            raise CapabilityValidationError(
+                f"{path} is missing required field(s): {', '.join(missing)}"
+            )
+        return normalized_object
+
+    if expected_type == "array":
+        item_schema = schema.get("items", {})
+        if not isinstance(item_schema, dict):
+            item_schema = {}
+        return [
+            _validate_against_schema(item, item_schema, path=f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+
+    if "enum" in schema:
+        enum_values = schema.get("enum")
+        if isinstance(enum_values, list) and value not in enum_values:
+            allowed = ", ".join(str(item) for item in enum_values)
+            raise CapabilityValidationError(f"{path} must be one of: {allowed}")
+
+    if expected_type in {"integer", "number"}:
+        minimum = schema.get("minimum")
+        if isinstance(minimum, (int, float)) and value < minimum:
+            raise CapabilityValidationError(f"{path} must be >= {minimum}")
+        maximum = schema.get("maximum")
+        if isinstance(maximum, (int, float)) and value > maximum:
+            raise CapabilityValidationError(f"{path} must be <= {maximum}")
+
+    return value
+
+
 @dataclass(frozen=True)
 class CapabilityDefinition:
     name: str
@@ -39,6 +140,8 @@ class CapabilityDefinition:
     board_constraints: tuple[str, ...]
     legacy_action_name: str | None = None
     mcp_name: str | None = None
+    argument_aliases: dict[str, str] = field(default_factory=dict)
+    arguments_normalizer: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def to_function_tool(self) -> dict[str, Any]:
         return {
@@ -58,6 +161,31 @@ class CapabilityDefinition:
             "description": self.description,
             "inputSchema": self.input_schema,
         }
+
+    def normalize_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(arguments, dict):
+            raise CapabilityValidationError(f"{self.name}.arguments must be object")
+
+        canonical_arguments: dict[str, Any] = {}
+        for key, value in arguments.items():
+            alias_target = self.argument_aliases.get(key, key)
+            if alias_target in canonical_arguments and canonical_arguments[alias_target] != value:
+                raise CapabilityValidationError(
+                    f"{self.name}.arguments.{alias_target} was provided multiple times"
+                )
+            canonical_arguments[alias_target] = value
+
+        if self.arguments_normalizer is not None:
+            canonical_arguments = self.arguments_normalizer(canonical_arguments)
+
+        validated = _validate_against_schema(
+            canonical_arguments,
+            self.input_schema,
+            path=f"{self.name}.arguments",
+        )
+        if not isinstance(validated, dict):
+            raise CapabilityValidationError(f"{self.name}.arguments must be object")
+        return validated
 
 
 class CapabilityRegistry:
@@ -92,6 +220,30 @@ class CapabilityRegistry:
 
     def list_function_capabilities(self) -> list[CapabilityDefinition]:
         return [capability for capability in self._capabilities if capability.legacy_action_name]
+
+    def normalize_capability_arguments(
+        self, capability_name: str, arguments: dict[str, Any]
+    ) -> tuple[CapabilityDefinition, dict[str, Any]]:
+        capability = self.get_by_name(capability_name)
+        if capability is None:
+            raise CapabilityValidationError(f"Unknown capability: {capability_name}")
+        return capability, capability.normalize_arguments(arguments)
+
+    def normalize_legacy_action_arguments(
+        self, action_name: str, arguments: dict[str, Any]
+    ) -> tuple[CapabilityDefinition, dict[str, Any]]:
+        capability = self.get_by_legacy_action_name(action_name)
+        if capability is None:
+            raise CapabilityValidationError(f"Unsupported skill: {action_name}")
+        return capability, capability.normalize_arguments(arguments)
+
+    def normalize_mcp_arguments(
+        self, mcp_name: str, arguments: dict[str, Any]
+    ) -> tuple[CapabilityDefinition, dict[str, Any]]:
+        capability = self.get_by_mcp_name(mcp_name)
+        if capability is None:
+            raise CapabilityValidationError(f"Unknown MCP tool: {mcp_name}")
+        return capability, capability.normalize_arguments(arguments)
 
 
 def _build_default_capability_registry() -> CapabilityRegistry:
@@ -135,6 +287,7 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 board_constraints=("rpi4_voice_hat",),
                 legacy_action_name="set_volume",
                 mcp_name="self.audio_speaker.set_volume",
+                argument_aliases={"volume": "level"},
             ),
             CapabilityDefinition(
                 name="set_led",
@@ -161,6 +314,7 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 board_constraints=("rpi4_voice_hat",),
                 legacy_action_name="set_led",
                 mcp_name="self.light.set_color",
+                arguments_normalizer=_normalize_led_arguments,
             ),
             CapabilityDefinition(
                 name="servo_wave",
@@ -194,4 +348,3 @@ _DEFAULT_CAPABILITY_REGISTRY = _build_default_capability_registry()
 
 def default_capability_registry() -> CapabilityRegistry:
     return _DEFAULT_CAPABILITY_REGISTRY
-

@@ -123,6 +123,7 @@ class EndpointConfig:
     led_blue_gpio_pin: int
     led_default_color: str
     led_active_high: bool
+    allowed_permission_scopes: tuple[str, ...]
     wake_word_enabled: bool
     wake_word_phrase: str
     wake_word_aliases: tuple[str, ...]
@@ -270,6 +271,8 @@ class EndpointConfig:
             led_blue_gpio_pin=_read_int_env("ASSISTANT_LED_BLUE_GPIO_PIN", 22),
             led_default_color=led_default_color,
             led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
+            allowed_permission_scopes=_read_csv_env("ASSISTANT_ALLOWED_PERMISSION_SCOPES")
+            or ("*",),
             wake_word_enabled=_read_bool_env("ASSISTANT_WAKE_WORD_ENABLED", False),
             wake_word_phrase=os.environ.get("ASSISTANT_WAKE_WORD_PHRASE", "小派你好").strip()
             or "小派你好",

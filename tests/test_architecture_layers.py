@@ -1,10 +1,21 @@
+import json
+from pathlib import Path
+from time import sleep
+
+import pytest
+
+from pi_voice_terminal.boards.base import BoardProfile, CapabilityBinding
 from pi_voice_terminal.boards.rpi4_voice_hat import Rpi4VoiceHatBoardProfile
-from pi_voice_terminal.core.capability_registry import default_capability_registry
+from pi_voice_terminal.core.capability_registry import (
+    CapabilityDefinition,
+    CapabilityRegistry,
+    default_capability_registry,
+)
 from pi_voice_terminal.core.contracts import SkillAction
 from pi_voice_terminal.core.llm_router import LLMRouter
 from pi_voice_terminal.core.local_intent import LocalIntentFastPath
 from pi_voice_terminal.core.session_orchestrator import SessionOrchestrator
-from pi_voice_terminal.core.tool_hub import ToolHub
+from pi_voice_terminal.core.tool_hub import ToolExecutionTimeoutError, ToolHub, ToolPermissionError
 
 
 def test_default_capability_registry_remains_single_source_for_tools() -> None:
@@ -22,6 +33,13 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "self.light.set_color",
         "self.servo.wave",
     ]
+
+    capability, normalized_arguments = registry.normalize_mcp_arguments(
+        "self.audio_speaker.set_volume",
+        {"volume": 25},
+    )
+    assert capability.name == "set_volume"
+    assert normalized_arguments == {"level": 25}
 
 
 def test_tool_hub_dispatches_skill_action_via_board_profile_mapping() -> None:
@@ -78,6 +96,118 @@ def test_tool_hub_dispatches_skill_action_via_board_profile_mapping() -> None:
     assert receipt.ok is True
     assert receipt.message == "rgb led green on via GPIO17/GPIO27/GPIO22"
     assert led.events == ["green"]
+
+
+def test_tool_hub_enforces_permission_scope_allowlist() -> None:
+    class FakeLedAdapter:
+        def set_color(self, color: str) -> None:
+            del color
+
+        def off(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    hub = ToolHub(
+        registry=default_capability_registry(),
+        board_profile=Rpi4VoiceHatBoardProfile(),
+        adapters={"gpio": FakeLedAdapter(), "system": object(), "servo": object()},
+        allowed_permission_scopes={"device.status.read"},
+    )
+
+    with pytest.raises(ToolPermissionError, match="Permission denied"):
+        hub.execute_skill_action(SkillAction(name="set_led", arguments={"on": True}))
+
+    hub.close()
+
+
+def test_tool_hub_rejects_capability_when_board_constraint_mismatches() -> None:
+    class FakeLedAdapter:
+        def set_color(self, color: str) -> None:
+            del color
+
+        def off(self) -> None:
+            return None
+
+    board = BoardProfile(
+        name="test_board",
+        capability_bindings=[
+            CapabilityBinding(capability_name="set_led", adapter_name="gpio", config={})
+        ],
+    )
+    hub = ToolHub(
+        registry=default_capability_registry(),
+        board_profile=board,
+        adapters={"gpio": FakeLedAdapter()},
+    )
+
+    with pytest.raises(ValueError, match="not allowed on board"):
+        hub.execute_skill_action(SkillAction(name="set_led", arguments={"on": True}))
+
+    hub.close()
+
+
+def test_tool_hub_enforces_timeout_and_writes_audit_log(tmp_path: Path) -> None:
+    class SlowSystemAdapter:
+        def query_status_text(self) -> str:
+            sleep(0.05)
+            return '{"ok":true}'
+
+        def close(self) -> None:
+            return None
+
+    registry = CapabilityRegistry(
+        [
+            CapabilityDefinition(
+                name="query_status",
+                description="Query test status",
+                input_schema={
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                    "additionalProperties": False,
+                },
+                execution_mode="local_sync",
+                timeout_ms=5,
+                idempotent=True,
+                permission_scope="device.status.read",
+                adapter="system",
+                board_constraints=("test_board",),
+                legacy_action_name="query_status",
+                mcp_name="self.get_device_status",
+            )
+        ]
+    )
+    board = BoardProfile(
+        name="test_board",
+        capability_bindings=[
+            CapabilityBinding(capability_name="query_status", adapter_name="system", config={})
+        ],
+    )
+    audit_log_path = tmp_path / "tool_hub_audit.jsonl"
+    hub = ToolHub(
+        registry=registry,
+        board_profile=board,
+        adapters={"system": SlowSystemAdapter()},
+        allowed_permission_scopes={"device.status.read"},
+        audit_log_path=str(audit_log_path),
+    )
+
+    with pytest.raises(ToolExecutionTimeoutError, match="timed out"):
+        hub.execute_skill_action(SkillAction(name="query_status", arguments={}), actor="test")
+
+    records = [
+        json.loads(line)
+        for line in audit_log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 1
+    assert records[0]["capability_name"] == "query_status"
+    assert records[0]["ok"] is False
+    assert records[0]["actor"] == "test"
+
+    hub.close()
 
 
 def test_llm_router_falls_back_to_local_fast_path_when_remote_call_fails() -> None:

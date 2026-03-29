@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from time import monotonic
 
 from std_msgs.msg import String
@@ -50,6 +51,10 @@ class ToolHubNode(Node):
                 ),
                 "servo": PlaceholderServoAdapter(),
             },
+            allowed_permission_scopes=set(self._config.allowed_permission_scopes),
+            audit_log_path=str(
+                Path(self._config.assistant_log_dir) / "tool_hub_audit.jsonl"
+            ),
         )
         self._mcp_server = DeviceMcpServer(
             tool_hub=self._tool_hub,

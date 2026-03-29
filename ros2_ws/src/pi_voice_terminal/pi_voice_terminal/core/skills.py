@@ -29,7 +29,7 @@ class DryRunActionExecutor:
     """Local executor skeleton that enforces the skill whitelist without touching hardware."""
 
     def execute(self, action: SkillAction) -> SkillReceipt:
-        action.validate()
+        normalized_action = action.normalized()
 
         messages = {
             "set_led": "led toggled",
@@ -39,9 +39,9 @@ class DryRunActionExecutor:
         }
         return SkillReceipt(
             ok=True,
-            name=action.name,
+            name=normalized_action.name,
             latency_ms=10,
-            message=messages[action.name],
+            message=messages[normalized_action.name],
         )
 
 

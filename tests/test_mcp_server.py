@@ -46,6 +46,16 @@ def test_tools_call_executes_mapped_local_action() -> None:
     assert executor.actions == [SkillAction(name="set_volume", arguments={"level": 35})]
 
 
+def test_tools_call_accepts_legacy_volume_alias_for_compatibility() -> None:
+    executor = FakeExecutor()
+    server = DeviceMcpServer(executor)
+
+    result = server.call_tool("self.audio_speaker.set_volume", {"volume": 35})
+
+    assert result.ok is True
+    assert executor.actions == [SkillAction(name="set_volume", arguments={"level": 35})]
+
+
 def test_execute_skill_action_reuses_tool_mapping_when_available() -> None:
     executor = FakeExecutor()
     server = DeviceMcpServer(executor)
