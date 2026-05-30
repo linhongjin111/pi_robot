@@ -132,6 +132,24 @@ class EndpointConfig:
     led_blue_gpio_pin: int
     led_default_color: str
     led_active_high: bool
+    focus_enabled: bool
+    focus_default_minutes: int
+    focus_pomodoro_minutes: int
+    focus_away_grace_seconds: int
+    focus_phone_grace_seconds: int
+    focus_recovery_seconds: int
+    focus_person_distance_cm: float
+    focus_phone_distance_cm: float
+    focus_sensor_interval_ms: int
+    focus_ultrasonic_trigger_gpio_pin: int
+    focus_ultrasonic_echo_gpio_pin: int
+    focus_camera_index: int
+    focus_camera_width: int
+    focus_camera_height: int
+    focus_camera_fps: int
+    focus_snapshot_interval_seconds: int
+    focus_phone_roi: str
+    focus_phone_roi_edge_threshold: float
     allowed_permission_scopes: tuple[str, ...]
     mcp_chat_enabled: bool
     mqtt_bridge_enabled: bool
@@ -331,6 +349,45 @@ class EndpointConfig:
             led_blue_gpio_pin=_read_int_env("ASSISTANT_LED_BLUE_GPIO_PIN", 22),
             led_default_color=led_default_color,
             led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
+            focus_enabled=_read_bool_env("ASSISTANT_FOCUS_ENABLED", True),
+            focus_default_minutes=max(1, _read_int_env("ASSISTANT_FOCUS_DEFAULT_MINUTES", 45)),
+            focus_pomodoro_minutes=max(1, _read_int_env("ASSISTANT_FOCUS_POMODORO_MINUTES", 25)),
+            focus_away_grace_seconds=max(
+                0, _read_int_env("ASSISTANT_FOCUS_AWAY_GRACE_SECONDS", 10)
+            ),
+            focus_phone_grace_seconds=max(
+                0, _read_int_env("ASSISTANT_FOCUS_PHONE_GRACE_SECONDS", 5)
+            ),
+            focus_recovery_seconds=max(
+                0, _read_int_env("ASSISTANT_FOCUS_RECOVERY_SECONDS", 5)
+            ),
+            focus_person_distance_cm=max(
+                1.0, _read_float_env("ASSISTANT_FOCUS_PERSON_DISTANCE_CM", 80.0)
+            ),
+            focus_phone_distance_cm=max(
+                1.0, _read_float_env("ASSISTANT_FOCUS_PHONE_DISTANCE_CM", 12.0)
+            ),
+            focus_sensor_interval_ms=max(
+                100, _read_int_env("ASSISTANT_FOCUS_SENSOR_INTERVAL_MS", 500)
+            ),
+            focus_ultrasonic_trigger_gpio_pin=_read_int_env(
+                "ASSISTANT_FOCUS_ULTRASONIC_TRIGGER_GPIO_PIN", 20
+            ),
+            focus_ultrasonic_echo_gpio_pin=_read_int_env(
+                "ASSISTANT_FOCUS_ULTRASONIC_ECHO_GPIO_PIN", 21
+            ),
+            focus_camera_index=max(0, _read_int_env("ASSISTANT_FOCUS_CAMERA_INDEX", 0)),
+            focus_camera_width=max(160, _read_int_env("ASSISTANT_FOCUS_CAMERA_WIDTH", 1280)),
+            focus_camera_height=max(120, _read_int_env("ASSISTANT_FOCUS_CAMERA_HEIGHT", 720)),
+            focus_camera_fps=max(1, _read_int_env("ASSISTANT_FOCUS_CAMERA_FPS", 30)),
+            focus_snapshot_interval_seconds=max(
+                1, _read_int_env("ASSISTANT_FOCUS_SNAPSHOT_INTERVAL_SECONDS", 30)
+            ),
+            focus_phone_roi=os.environ.get("ASSISTANT_FOCUS_PHONE_ROI", "0.62,0.58,0.32,0.34"),
+            focus_phone_roi_edge_threshold=max(
+                0.001,
+                _read_float_env("ASSISTANT_FOCUS_PHONE_ROI_EDGE_THRESHOLD", 0.035),
+            ),
             allowed_permission_scopes=_read_csv_env("ASSISTANT_ALLOWED_PERMISSION_SCOPES")
             or ("*",),
             mcp_chat_enabled=_read_bool_env("ASSISTANT_MCP_CHAT_ENABLED", True),

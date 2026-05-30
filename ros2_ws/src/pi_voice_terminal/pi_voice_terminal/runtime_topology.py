@@ -43,6 +43,18 @@ _DEFAULT_RUNTIME_NODE_SPECS = (
         class_name="ToolHubNode",
     ),
     RuntimeNodeSpec(
+        node_name="focus_sensor_node",
+        executable="focus_sensor_node",
+        module="pi_voice_terminal.nodes.focus_sensor_node",
+        class_name="FocusSensorNode",
+    ),
+    RuntimeNodeSpec(
+        node_name="focus_guardian_node",
+        executable="focus_guardian_node",
+        module="pi_voice_terminal.nodes.focus_guardian_node",
+        class_name="FocusGuardianNode",
+    ),
+    RuntimeNodeSpec(
         node_name="mqtt_bridge_node",
         executable="mqtt_bridge_node",
         module="pi_voice_terminal.nodes.mqtt_bridge_node",

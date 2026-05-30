@@ -41,6 +41,8 @@ setup(
             "session_orchestrator_node = pi_voice_terminal.nodes.session_orchestrator_node:main",
             "llm_router_node = pi_voice_terminal.nodes.llm_router_node:main",
             "tool_hub_node = pi_voice_terminal.nodes.tool_hub_node:main",
+            "focus_sensor_node = pi_voice_terminal.nodes.focus_sensor_node:main",
+            "focus_guardian_node = pi_voice_terminal.nodes.focus_guardian_node:main",
             "mqtt_bridge_node = pi_voice_terminal.nodes.mqtt_bridge_node:main",
             "serial_rpc_bridge_node = pi_voice_terminal.nodes.serial_rpc_bridge_node:main",
             "audio_io_node = pi_voice_terminal.nodes.audio_io_node:main",

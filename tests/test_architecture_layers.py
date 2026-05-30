@@ -28,18 +28,33 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "set_volume",
         "set_led",
         "servo_wave",
+        "start_focus_session",
+        "pause_focus_session",
+        "resume_focus_session",
+        "stop_focus_session",
+        "query_focus_status",
     ]
     assert [capability.mcp_name for capability in registry.list_mcp_capabilities()] == [
         "self.get_device_status",
         "self.audio_speaker.set_volume",
         "self.light.set_color",
         "self.servo.wave",
+        "self.focus.start",
+        "self.focus.pause",
+        "self.focus.resume",
+        "self.focus.stop",
+        "self.focus.status",
     ]
     assert [tool["function"]["name"] for tool in registry.list_function_tools()] == [
         "query_status",
         "set_volume",
         "set_led",
         "servo_wave",
+        "start_focus_session",
+        "pause_focus_session",
+        "resume_focus_session",
+        "stop_focus_session",
+        "query_focus_status",
     ]
 
     capability, normalized_arguments = registry.normalize_mcp_arguments(

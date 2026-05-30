@@ -8,18 +8,27 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from ._ros import Node, rclpy, require_rclpy
+from ..adapters.focus_adapter import FocusCommandAdapter
 from ..adapters.servo_adapter import PlaceholderServoAdapter
 from ..adapters.system_adapter import SystemControlAdapter
 from ..boards.rpi4_voice_hat import Rpi4VoiceHatBoardProfile
 from ..core.bridge_service import AssistantChatBridgeService
 from ..core.capability_registry import default_capability_registry
-from ..core.envelopes import ActionResultEnvelope, ToolCallEnvelope, now_ms
+from ..core.envelopes import (
+    ActionResultEnvelope,
+    FocusCommandEnvelope,
+    FocusStateEnvelope,
+    ToolCallEnvelope,
+    now_ms,
+)
 from ..core.mcp import DeviceMcpServer
 from ..core.skills import build_lazy_gpiozero_rgb_led
 from ..core.tool_hub import ToolHub
 from ..protocols.factory import build_remote_provider_connectors
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
+    ASSISTANT_FOCUS_COMMAND_TOPIC,
+    ASSISTANT_FOCUS_STATE_TOPIC,
     ASSISTANT_MCP_REQUEST_TOPIC,
     ASSISTANT_MCP_RESPONSE_TOPIC,
     ASSISTANT_QUERY_STATUS_SERVICE,
@@ -33,6 +42,10 @@ class ToolHubNode(Node):
         from ..core.config import EndpointConfig
 
         self._config = EndpointConfig.from_env()
+        self._focus_command_publisher = self.create_publisher(
+            String, ASSISTANT_FOCUS_COMMAND_TOPIC, 10
+        )
+        self._focus_adapter = FocusCommandAdapter(self._publish_focus_command)
         self._tool_hub = ToolHub(
             registry=default_capability_registry(),
             board_profile=Rpi4VoiceHatBoardProfile(
@@ -52,6 +65,7 @@ class ToolHubNode(Node):
                     self._config.led_active_high,
                 ),
                 "servo": PlaceholderServoAdapter(),
+                "focus": self._focus_adapter,
             },
             allowed_permission_scopes=set(self._config.allowed_permission_scopes),
             audit_log_path=str(
@@ -81,6 +95,9 @@ class ToolHubNode(Node):
         )
         self._mcp_request_subscription = self.create_subscription(
             String, ASSISTANT_MCP_REQUEST_TOPIC, self._handle_mcp_request, 10
+        )
+        self._focus_state_subscription = self.create_subscription(
+            String, ASSISTANT_FOCUS_STATE_TOPIC, self._handle_focus_state, 10
         )
         self._query_service = self.create_service(
             Trigger, ASSISTANT_QUERY_STATUS_SERVICE, self._handle_query_status
@@ -121,6 +138,28 @@ class ToolHubNode(Node):
                     error=None if ok else "one or more actions failed",
                 ).to_json()
             )
+        )
+
+    def _publish_focus_command(self, command: FocusCommandEnvelope) -> None:
+        self._focus_command_publisher.publish(String(data=command.to_json()))
+
+    def _handle_focus_state(self, msg: String) -> None:
+        envelope = FocusStateEnvelope.from_json(msg.data)
+        self._focus_adapter.update_status(
+            {
+                "focus_session_id": envelope.focus_session_id,
+                "state": envelope.state,
+                "target_minutes": envelope.target_minutes,
+                "elapsed_seconds": envelope.elapsed_seconds,
+                "effective_seconds": envelope.effective_seconds,
+                "remaining_seconds": envelope.remaining_seconds,
+                "person_present": envelope.person_present,
+                "phone_present": envelope.phone_present,
+                "away_count": envelope.away_count,
+                "phone_missing_count": envelope.phone_missing_count,
+                "last_snapshot_path": envelope.last_snapshot_path,
+                "message": envelope.message,
+            }
         )
 
     def _handle_mcp_request(self, msg: String) -> None:

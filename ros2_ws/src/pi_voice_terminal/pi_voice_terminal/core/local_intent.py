@@ -7,6 +7,7 @@ from .contracts import DialogReply, SkillAction, normalize_led_color
 from .text_normalization import to_simplified_chinese_text
 
 _VOLUME_PATTERN = re.compile(r"(?:音量|声音).{0,8}?(\d{1,3})")
+_FOCUS_MINUTES_PATTERN = re.compile(r"(\d{1,3})\s*(?:分钟|分)")
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,18 @@ class LocalIntentFastPath:
         normalized = to_simplified_chinese_text((text or "").strip()).lower()
         if not normalized:
             return None
+
+        focus_action = self._extract_focus_action(normalized)
+        if focus_action is not None:
+            name, arguments, reply_text = focus_action
+            return LocalIntentMatch(
+                route_type="local_fast_path",
+                dialog=DialogReply(
+                    reply_text=reply_text,
+                    actions=[SkillAction(name=name, arguments=arguments)],
+                    session_id=session_id,
+                ),
+            )
 
         if self._looks_like_status_query(normalized):
             return LocalIntentMatch(
@@ -114,3 +127,35 @@ class LocalIntentFastPath:
             return "蓝"
         return ""
 
+    def _extract_focus_action(self, text: str) -> tuple[str, dict[str, object], str] | None:
+        mentions_focus = any(token in text for token in ("专注", "番茄钟", "学习", "自习"))
+        if not mentions_focus:
+            return None
+
+        if any(token in text for token in ("状态", "情况", "多久", "剩余", "进度")):
+            return "query_focus_status", {}, "好的，正在查询专注状态。"
+
+        if any(token in text for token in ("结束", "停止", "退出", "完成")):
+            return "stop_focus_session", {}, "好的，正在结束本次专注。"
+
+        if any(token in text for token in ("暂停", "休息")):
+            return "pause_focus_session", {}, "好的，专注已暂停。"
+
+        if any(token in text for token in ("继续", "恢复")):
+            return "resume_focus_session", {}, "好的，继续专注。"
+
+        if any(token in text for token in ("开始", "启动", "进入", "我要")):
+            duration = 25 if "番茄钟" in text else 45
+            matched = _FOCUS_MINUTES_PATTERN.search(text)
+            if matched is not None:
+                parsed = int(matched.group(1))
+                if 1 <= parsed <= 180:
+                    duration = parsed
+            mode = "pomodoro" if "番茄钟" in text else "deep_work"
+            return (
+                "start_focus_session",
+                {"duration_minutes": duration, "mode": mode},
+                f"好的，已开始 {duration} 分钟专注。",
+            )
+
+        return None

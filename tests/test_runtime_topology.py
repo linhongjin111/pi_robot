@@ -11,6 +11,8 @@ def test_default_runtime_node_specs_match_architecture_order() -> None:
         "audio_frontend_node",
         "llm_router_node",
         "tool_hub_node",
+        "focus_sensor_node",
+        "focus_guardian_node",
         "mqtt_bridge_node",
         "serial_rpc_bridge_node",
         "tts_bridge_node",

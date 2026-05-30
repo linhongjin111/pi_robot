@@ -33,6 +33,11 @@ def test_initialize_and_list_tools_match_device_shape() -> None:
         "self.audio_speaker.set_volume",
         "self.light.set_color",
         "self.servo.wave",
+        "self.focus.start",
+        "self.focus.pause",
+        "self.focus.resume",
+        "self.focus.stop",
+        "self.focus.status",
     ]
 
 

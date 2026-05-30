@@ -43,6 +43,30 @@ class Rpi4VoiceHatBoardProfile(BoardProfile):
                     adapter_name="servo",
                     config={},
                 ),
+                CapabilityBinding(
+                    capability_name="start_focus_session",
+                    adapter_name="focus",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="pause_focus_session",
+                    adapter_name="focus",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="resume_focus_session",
+                    adapter_name="focus",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="stop_focus_session",
+                    adapter_name="focus",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="query_focus_status",
+                    adapter_name="focus",
+                    config={},
+                ),
             ],
         )
-

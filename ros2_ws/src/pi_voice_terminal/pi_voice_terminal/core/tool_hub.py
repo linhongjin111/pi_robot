@@ -289,4 +289,22 @@ class ToolHub:
         if capability.name == "servo_wave":
             return adapter.wave(int(arguments["count"]))
 
+        if capability.name == "start_focus_session":
+            return adapter.start(
+                int(arguments["duration_minutes"]),
+                str(arguments.get("mode", "deep_work")),
+            )
+
+        if capability.name == "pause_focus_session":
+            return adapter.pause()
+
+        if capability.name == "resume_focus_session":
+            return adapter.resume()
+
+        if capability.name == "stop_focus_session":
+            return adapter.stop()
+
+        if capability.name == "query_focus_status":
+            return adapter.query_status_text()
+
         raise ValueError(f"Unsupported capability dispatch: {capability.name}")

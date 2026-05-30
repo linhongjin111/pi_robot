@@ -308,3 +308,265 @@ class AssistantStateEnvelope(JsonEnvelope):
             created_at_ms=int(data.get("created_at_ms", 0)),
             payload=data.get("payload", {}) if isinstance(data.get("payload"), dict) else {},
         )
+
+
+@dataclass(frozen=True)
+class TrackingCommandEnvelope(JsonEnvelope):
+    command: str
+    created_at_ms: int
+    request_id: str = ""
+    session_id: str = ""
+    target_label: str | None = None
+    reason: str | None = None
+    source: str = "tool_hub"
+
+    @classmethod
+    def from_json(cls, raw: str) -> "TrackingCommandEnvelope":
+        data = json.loads(raw)
+        return cls(
+            command=str(data.get("command", "")),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            request_id=str(data.get("request_id", "")),
+            session_id=str(data.get("session_id", "")),
+            target_label=(
+                str(data.get("target_label"))
+                if isinstance(data.get("target_label"), str)
+                else None
+            ),
+            reason=str(data.get("reason")) if isinstance(data.get("reason"), str) else None,
+            source=str(data.get("source", "tool_hub")),
+        )
+
+
+@dataclass(frozen=True)
+class VisionDetectionEnvelope(JsonEnvelope):
+    frame_id: int
+    created_at_ms: int
+    frame_captured_at_ms: int
+    frame_width: int
+    frame_height: int
+    inference_latency_ms: int
+    detections: list[dict[str, Any]] = field(default_factory=list)
+    source: str = "camera_vision_node"
+
+    @classmethod
+    def from_json(cls, raw: str) -> "VisionDetectionEnvelope":
+        data = json.loads(raw)
+        detections = data.get("detections", [])
+        return cls(
+            frame_id=int(data.get("frame_id", 0)),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            frame_captured_at_ms=int(data.get("frame_captured_at_ms", 0)),
+            frame_width=int(data.get("frame_width", 0)),
+            frame_height=int(data.get("frame_height", 0)),
+            inference_latency_ms=int(data.get("inference_latency_ms", 0)),
+            detections=detections if isinstance(detections, list) else [],
+            source=str(data.get("source", "camera_vision_node")),
+        )
+
+
+@dataclass(frozen=True)
+class VisionSnapshotEnvelope(JsonEnvelope):
+    created_at_ms: int
+    file_path: str
+    labels: list[str] = field(default_factory=list)
+    request_id: str = ""
+    session_id: str = ""
+    reason: str | None = None
+    ok: bool = True
+    error: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: str) -> "VisionSnapshotEnvelope":
+        data = json.loads(raw)
+        labels = data.get("labels", [])
+        normalized_labels = [str(item) for item in labels] if isinstance(labels, list) else []
+        return cls(
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            file_path=str(data.get("file_path", "")),
+            labels=normalized_labels,
+            request_id=str(data.get("request_id", "")),
+            session_id=str(data.get("session_id", "")),
+            reason=str(data.get("reason")) if isinstance(data.get("reason"), str) else None,
+            ok=bool(data.get("ok", True)),
+            error=str(data.get("error")) if isinstance(data.get("error"), str) else None,
+        )
+
+
+@dataclass(frozen=True)
+class TrackingStateEnvelope(JsonEnvelope):
+    created_at_ms: int
+    enabled: bool
+    tracking_active: bool
+    target_label: str | None = None
+    pan_angle: float = 0.0
+    tilt_angle: float = 0.0
+    stable_target_frames: int = 0
+    missed_frames: int = 0
+    servos_attached: bool = False
+    last_detection_label: str | None = None
+    last_seen_at_ms: int | None = None
+    last_snapshot_path: str | None = None
+    error: str | None = None
+    message: str = ""
+
+    @classmethod
+    def from_json(cls, raw: str) -> "TrackingStateEnvelope":
+        data = json.loads(raw)
+        return cls(
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            enabled=bool(data.get("enabled", False)),
+            tracking_active=bool(data.get("tracking_active", False)),
+            target_label=(
+                str(data.get("target_label"))
+                if isinstance(data.get("target_label"), str)
+                else None
+            ),
+            pan_angle=float(data.get("pan_angle", 0.0)),
+            tilt_angle=float(data.get("tilt_angle", 0.0)),
+            stable_target_frames=int(data.get("stable_target_frames", 0)),
+            missed_frames=int(data.get("missed_frames", 0)),
+            servos_attached=bool(data.get("servos_attached", False)),
+            last_detection_label=(
+                str(data.get("last_detection_label"))
+                if isinstance(data.get("last_detection_label"), str)
+                else None
+            ),
+            last_seen_at_ms=(
+                int(data.get("last_seen_at_ms"))
+                if isinstance(data.get("last_seen_at_ms"), int)
+                else None
+            ),
+            last_snapshot_path=(
+                str(data.get("last_snapshot_path"))
+                if isinstance(data.get("last_snapshot_path"), str)
+                else None
+            ),
+            error=str(data.get("error")) if isinstance(data.get("error"), str) else None,
+            message=str(data.get("message", "")),
+        )
+
+
+@dataclass(frozen=True)
+class FocusCommandEnvelope(JsonEnvelope):
+    command: str
+    created_at_ms: int
+    session_id: str = ""
+    focus_session_id: str = ""
+    duration_minutes: int | None = None
+    mode: str = "deep_work"
+    source: str = "tool_hub"
+
+    @classmethod
+    def from_json(cls, raw: str) -> "FocusCommandEnvelope":
+        data = json.loads(raw)
+        raw_duration = data.get("duration_minutes")
+        return cls(
+            command=str(data.get("command", "")),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            session_id=str(data.get("session_id", "")),
+            focus_session_id=str(data.get("focus_session_id", "")),
+            duration_minutes=int(raw_duration) if isinstance(raw_duration, int) else None,
+            mode=str(data.get("mode", "deep_work")),
+            source=str(data.get("source", "tool_hub")),
+        )
+
+
+@dataclass(frozen=True)
+class FocusObservationEnvelope(JsonEnvelope):
+    created_at_ms: int
+    person_present: bool
+    phone_present: bool
+    person_distance_cm: float | None = None
+    phone_distance_cm: float | None = None
+    snapshot_path: str | None = None
+    confidence: float = 1.0
+    source: str = "focus_sensor_node"
+
+    @classmethod
+    def from_json(cls, raw: str) -> "FocusObservationEnvelope":
+        data = json.loads(raw)
+        person_distance = data.get("person_distance_cm")
+        phone_distance = data.get("phone_distance_cm")
+        return cls(
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            person_present=bool(data.get("person_present", False)),
+            phone_present=bool(data.get("phone_present", False)),
+            person_distance_cm=(
+                float(person_distance) if isinstance(person_distance, int | float) else None
+            ),
+            phone_distance_cm=(
+                float(phone_distance) if isinstance(phone_distance, int | float) else None
+            ),
+            snapshot_path=(
+                str(data.get("snapshot_path")) if isinstance(data.get("snapshot_path"), str) else None
+            ),
+            confidence=float(data.get("confidence", 1.0)),
+            source=str(data.get("source", "focus_sensor_node")),
+        )
+
+
+@dataclass(frozen=True)
+class FocusStateEnvelope(JsonEnvelope):
+    focus_session_id: str
+    state: str
+    created_at_ms: int
+    target_minutes: int = 0
+    elapsed_seconds: int = 0
+    effective_seconds: int = 0
+    remaining_seconds: int = 0
+    person_present: bool = False
+    phone_present: bool = False
+    away_count: int = 0
+    phone_missing_count: int = 0
+    last_snapshot_path: str | None = None
+    message: str = ""
+
+    @classmethod
+    def from_json(cls, raw: str) -> "FocusStateEnvelope":
+        data = json.loads(raw)
+        return cls(
+            focus_session_id=str(data.get("focus_session_id", "")),
+            state=str(data.get("state", "idle")),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            target_minutes=int(data.get("target_minutes", 0)),
+            elapsed_seconds=int(data.get("elapsed_seconds", 0)),
+            effective_seconds=int(data.get("effective_seconds", 0)),
+            remaining_seconds=int(data.get("remaining_seconds", 0)),
+            person_present=bool(data.get("person_present", False)),
+            phone_present=bool(data.get("phone_present", False)),
+            away_count=int(data.get("away_count", 0)),
+            phone_missing_count=int(data.get("phone_missing_count", 0)),
+            last_snapshot_path=(
+                str(data.get("last_snapshot_path"))
+                if isinstance(data.get("last_snapshot_path"), str)
+                else None
+            ),
+            message=str(data.get("message", "")),
+        )
+
+
+@dataclass(frozen=True)
+class FocusEventEnvelope(JsonEnvelope):
+    focus_session_id: str
+    event_type: str
+    severity: str
+    message: str
+    created_at_ms: int
+    snapshot_path: str | None = None
+    source: str = "focus_guardian_node"
+
+    @classmethod
+    def from_json(cls, raw: str) -> "FocusEventEnvelope":
+        data = json.loads(raw)
+        return cls(
+            focus_session_id=str(data.get("focus_session_id", "")),
+            event_type=str(data.get("event_type", "")),
+            severity=str(data.get("severity", "info")),
+            message=str(data.get("message", "")),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            snapshot_path=(
+                str(data.get("snapshot_path")) if isinstance(data.get("snapshot_path"), str) else None
+            ),
+            source=str(data.get("source", "focus_guardian_node")),
+        )
