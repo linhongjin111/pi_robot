@@ -92,6 +92,7 @@ class PersonFaceDetector:
         *,
         model_path: str,
         labels_path: str,
+        face_model_path: str,
         threshold: float,
         min_area_ratio: float,
         logger,
@@ -103,11 +104,17 @@ class PersonFaceDetector:
         self._input_details = None
         self._output_details = None
         self._labels = self._load_labels(labels_path)
+        self._face_detector = None
         self._face_cascade = None
         self._load_tflite(model_path)
+        self._load_yunet_face_detector(face_model_path)
         self._load_face_fallback()
 
     def detect(self, frame, target_label: str) -> DetectionBox | None:
+        if target_label == "face":
+            detection = self._detect_face_yunet(frame)
+            if detection is not None:
+                return detection
         detection = self._detect_tflite(frame, target_label)
         if detection is not None:
             return detection
@@ -137,6 +144,30 @@ class PersonFaceDetector:
         except Exception as exc:
             self._logger.warning(f"TFLite detector unavailable, face fallback only: {exc}")
             self._interpreter = None
+
+    def _load_yunet_face_detector(self, face_model_path: str) -> None:
+        path = Path(face_model_path).expanduser()
+        if not path.exists():
+            self._logger.warning(f"YuNet face model not found, Haar face fallback only: {path}")
+            return
+        try:
+            import cv2  # type: ignore[import-not-found]
+
+            factory = getattr(cv2, "FaceDetectorYN_create", None)
+            if factory is None:
+                self._logger.warning("OpenCV FaceDetectorYN unavailable, Haar face fallback only.")
+                return
+            self._face_detector = factory(
+                str(path),
+                "",
+                (320, 320),
+                self._threshold,
+                0.3,
+                5000,
+            )
+        except Exception as exc:
+            self._logger.warning(f"YuNet face detector unavailable, Haar face fallback only: {exc}")
+            self._face_detector = None
 
     def _load_face_fallback(self) -> None:
         try:
@@ -203,6 +234,37 @@ class PersonFaceDetector:
             min_area_ratio=self._min_area_ratio,
         )
 
+    def _detect_face_yunet(self, frame) -> DetectionBox | None:
+        if self._face_detector is None:
+            return None
+        try:
+            height, width = frame.shape[:2]
+            self._face_detector.setInputSize((int(width), int(height)))
+            _, faces = self._face_detector.detect(frame)
+            if faces is None or len(faces) == 0:
+                return None
+            detections: list[DetectionBox] = []
+            for face in faces:
+                x, y, w, h = [float(item) for item in face[:4]]
+                score = float(face[-1])
+                if score < self._threshold:
+                    continue
+                detection = DetectionBox(
+                    label="face",
+                    score=score,
+                    xmin=max(0.0, x / width),
+                    ymin=max(0.0, y / height),
+                    xmax=min(1.0, (x + w) / width),
+                    ymax=min(1.0, (y + h) / height),
+                )
+                if detection.area_ratio >= self._min_area_ratio:
+                    detections.append(detection)
+            if not detections:
+                return None
+            return max(detections, key=lambda item: (item.area_ratio, item.score))
+        except Exception:
+            return None
+
     def _detect_face(self, frame) -> DetectionBox | None:
         if self._face_cascade is None:
             return None
@@ -257,6 +319,7 @@ class VisionTrackingNode(Node):
         self._detector = PersonFaceDetector(
             model_path=self._config.tracking_model_path,
             labels_path=self._config.tracking_labels_path,
+            face_model_path=self._config.tracking_face_model_path,
             threshold=self._config.tracking_detection_threshold,
             min_area_ratio=self._config.tracking_min_target_area_ratio,
             logger=self.get_logger(),

@@ -84,7 +84,11 @@ class FocusGuardianNode(Node):
         if normalized == "resume":
             if self._session is not None:
                 self._session.resume(now_ms())
-                self._publish_tracking_command("start", target_label="person", reason="focus_resumed")
+                self._publish_tracking_command(
+                    "start",
+                    target_label=self._config.focus_tracking_target_label,
+                    reason="focus_resumed",
+                )
                 self._set_led("blue")
                 self._speak("继续专注，请坐在桌前保持稳定。")
                 self._emit_event("resumed", "info", "继续专注。")
@@ -198,7 +202,11 @@ class FocusGuardianNode(Node):
             ),
         )
         self._tracking_monitor.reset()
-        self._publish_tracking_command("start", target_label="person", reason="focus_started")
+        self._publish_tracking_command(
+            "start",
+            target_label=self._config.focus_tracking_target_label,
+            reason="focus_started",
+        )
         self._set_led("blue")
         self._speak(f"已开始 {duration_minutes} 分钟专注，请坐在桌前保持稳定。")
         self._emit_event("started", "info", f"开始 {duration_minutes} 分钟专注，模式 {mode}。")

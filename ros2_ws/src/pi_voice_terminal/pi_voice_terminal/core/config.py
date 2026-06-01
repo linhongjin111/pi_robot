@@ -165,12 +165,14 @@ class EndpointConfig:
     focus_snapshot_interval_seconds: int
     focus_phone_roi: str
     focus_phone_roi_edge_threshold: float
+    focus_tracking_target_label: str
     tracking_pan_gpio_pin: int
     tracking_tilt_gpio_pin: int
     tracking_use_pigpio: bool
     tracking_update_hz: int
     tracking_model_path: str
     tracking_labels_path: str
+    tracking_face_model_path: str
     tracking_detection_threshold: float
     tracking_min_target_area_ratio: float
     tracking_pan_initial_angle: float
@@ -466,6 +468,12 @@ class EndpointConfig:
                 0.001,
                 _read_float_env("ASSISTANT_FOCUS_PHONE_ROI_EDGE_THRESHOLD", 0.035),
             ),
+            focus_tracking_target_label=os.environ.get(
+                "ASSISTANT_FOCUS_TRACKING_TARGET_LABEL", "face"
+            )
+            .strip()
+            .lower()
+            or "face",
             tracking_pan_gpio_pin=_read_int_env("ASSISTANT_TRACKING_PAN_GPIO_PIN", 12),
             tracking_tilt_gpio_pin=_read_int_env("ASSISTANT_TRACKING_TILT_GPIO_PIN", 23),
             tracking_use_pigpio=_read_bool_env("ASSISTANT_TRACKING_USE_PIGPIO", False),
@@ -477,6 +485,10 @@ class EndpointConfig:
             tracking_labels_path=os.environ.get(
                 "ASSISTANT_TRACKING_LABELS_PATH",
                 "/models/tracking/coco_labels.txt",
+            ),
+            tracking_face_model_path=os.environ.get(
+                "ASSISTANT_TRACKING_FACE_MODEL_PATH",
+                "/models/tracking/face_detection_yunet_2023mar.onnx",
             ),
             tracking_detection_threshold=max(
                 0.05,
