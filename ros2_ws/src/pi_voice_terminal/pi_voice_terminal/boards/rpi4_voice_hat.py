@@ -44,6 +44,26 @@ class Rpi4VoiceHatBoardProfile(BoardProfile):
                     config={},
                 ),
                 CapabilityBinding(
+                    capability_name="servo_shake",
+                    adapter_name="servo",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="servo_nod",
+                    adapter_name="servo",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="start_tracking",
+                    adapter_name="servo",
+                    config={},
+                ),
+                CapabilityBinding(
+                    capability_name="stop_tracking",
+                    adapter_name="servo",
+                    config={},
+                ),
+                CapabilityBinding(
                     capability_name="start_focus_session",
                     adapter_name="focus",
                     config={},

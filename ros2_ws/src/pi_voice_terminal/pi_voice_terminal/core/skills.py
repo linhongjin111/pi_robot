@@ -34,6 +34,10 @@ class DryRunActionExecutor:
         messages = {
             "set_led": "led toggled",
             "servo_wave": "servo waved",
+            "servo_shake": "servo shook",
+            "servo_nod": "servo nodded",
+            "start_tracking": "tracking started",
+            "stop_tracking": "tracking stopped",
             "query_status": "status queried",
             "set_volume": "volume updated",
         }

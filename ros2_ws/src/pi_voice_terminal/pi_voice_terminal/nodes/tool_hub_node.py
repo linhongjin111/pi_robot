@@ -9,7 +9,7 @@ from std_srvs.srv import Trigger
 
 from ._ros import Node, rclpy, require_rclpy
 from ..adapters.focus_adapter import FocusCommandAdapter
-from ..adapters.servo_adapter import PlaceholderServoAdapter
+from ..adapters.servo_adapter import TrackingServoAdapter
 from ..adapters.system_adapter import SystemControlAdapter
 from ..boards.rpi4_voice_hat import Rpi4VoiceHatBoardProfile
 from ..core.bridge_service import AssistantChatBridgeService
@@ -18,6 +18,7 @@ from ..core.envelopes import (
     ActionResultEnvelope,
     FocusCommandEnvelope,
     FocusStateEnvelope,
+    TrackingCommandEnvelope,
     ToolCallEnvelope,
     now_ms,
 )
@@ -33,6 +34,7 @@ from ..core.topics import (
     ASSISTANT_MCP_RESPONSE_TOPIC,
     ASSISTANT_QUERY_STATUS_SERVICE,
     ASSISTANT_TOOL_CALL_TOPIC,
+    ASSISTANT_TRACKING_COMMAND_TOPIC,
 )
 
 
@@ -45,7 +47,11 @@ class ToolHubNode(Node):
         self._focus_command_publisher = self.create_publisher(
             String, ASSISTANT_FOCUS_COMMAND_TOPIC, 10
         )
+        self._tracking_command_publisher = self.create_publisher(
+            String, ASSISTANT_TRACKING_COMMAND_TOPIC, 10
+        )
         self._focus_adapter = FocusCommandAdapter(self._publish_focus_command)
+        self._servo_adapter = TrackingServoAdapter(self._publish_tracking_command)
         self._tool_hub = ToolHub(
             registry=default_capability_registry(),
             board_profile=Rpi4VoiceHatBoardProfile(
@@ -64,7 +70,7 @@ class ToolHubNode(Node):
                     self._config.led_blue_gpio_pin,
                     self._config.led_active_high,
                 ),
-                "servo": PlaceholderServoAdapter(),
+                "servo": self._servo_adapter,
                 "focus": self._focus_adapter,
             },
             allowed_permission_scopes=set(self._config.allowed_permission_scopes),
@@ -136,12 +142,16 @@ class ToolHubNode(Node):
                     receipts=receipts,
                     ok=ok,
                     error=None if ok else "one or more actions failed",
+                    source=request.source,
                 ).to_json()
             )
         )
 
     def _publish_focus_command(self, command: FocusCommandEnvelope) -> None:
         self._focus_command_publisher.publish(String(data=command.to_json()))
+
+    def _publish_tracking_command(self, command: TrackingCommandEnvelope) -> None:
+        self._tracking_command_publisher.publish(String(data=command.to_json()))
 
     def _handle_focus_state(self, msg: String) -> None:
         envelope = FocusStateEnvelope.from_json(msg.data)

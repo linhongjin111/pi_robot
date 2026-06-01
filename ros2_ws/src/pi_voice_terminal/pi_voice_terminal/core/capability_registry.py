@@ -321,7 +321,10 @@ def _build_default_capability_registry() -> CapabilityRegistry:
             ),
             CapabilityDefinition(
                 name="servo_wave",
-                description="Perform a small servo wave motion using the configured local GPIO profile.",
+                description=(
+                    "Perform a combined servo gesture: shake left/right and nod up/down. "
+                    "Prefer servo_shake for left/right only and servo_nod for up/down only."
+                ),
                 input_schema=_object_schema(
                     properties={
                         "count": {
@@ -341,6 +344,99 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 board_constraints=("rpi4_voice_hat",),
                 legacy_action_name="servo_wave",
                 mcp_name="self.servo.wave",
+            ),
+            CapabilityDefinition(
+                name="servo_shake",
+                description=(
+                    "Shake the servo left and right like a head shake. Use this for 摇头, "
+                    "左右摆动, or no-style answers."
+                ),
+                input_schema=_object_schema(
+                    properties={
+                        "count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 3,
+                            "default": 1,
+                            "description": "Number of left-right shake cycles to perform.",
+                        }
+                    }
+                ),
+                execution_mode="local_sync",
+                timeout_ms=1500,
+                idempotent=False,
+                permission_scope="device.actuator.extended",
+                adapter="servo",
+                board_constraints=("rpi4_voice_hat",),
+                legacy_action_name="servo_shake",
+                mcp_name="self.servo.shake",
+            ),
+            CapabilityDefinition(
+                name="servo_nod",
+                description=(
+                    "Nod the servo up and down like a head nod. Use this for 点头, 上下摆动, "
+                    "or yes-style answers."
+                ),
+                input_schema=_object_schema(
+                    properties={
+                        "count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 3,
+                            "default": 1,
+                            "description": "Number of up-down nod cycles to perform.",
+                        }
+                    }
+                ),
+                execution_mode="local_sync",
+                timeout_ms=1500,
+                idempotent=False,
+                permission_scope="device.actuator.extended",
+                adapter="servo",
+                board_constraints=("rpi4_voice_hat",),
+                legacy_action_name="servo_nod",
+                mcp_name="self.servo.nod",
+            ),
+            CapabilityDefinition(
+                name="start_tracking",
+                description=(
+                    "Start camera-based face/person tracking so the pan-tilt camera keeps looking "
+                    "at the user. Use this for 看着我, 盯着我, 跟踪我, or follow-me requests."
+                ),
+                input_schema=_object_schema(
+                    properties={
+                        "target_label": {
+                            "type": "string",
+                            "enum": ["person", "face"],
+                            "default": "person",
+                            "description": "Vision target to track. Use person by default.",
+                        }
+                    }
+                ),
+                execution_mode="local_sync",
+                timeout_ms=800,
+                idempotent=True,
+                permission_scope="device.vision.tracking",
+                adapter="servo",
+                board_constraints=("rpi4_voice_hat",),
+                legacy_action_name="start_tracking",
+                mcp_name="self.tracking.start",
+            ),
+            CapabilityDefinition(
+                name="stop_tracking",
+                description=(
+                    "Stop camera-based tracking and release the pan-tilt servos. Use this for "
+                    "别看我, 停止跟踪, or stop follow-me requests."
+                ),
+                input_schema=_empty_object_schema(),
+                execution_mode="local_sync",
+                timeout_ms=800,
+                idempotent=True,
+                permission_scope="device.vision.tracking",
+                adapter="servo",
+                board_constraints=("rpi4_voice_hat",),
+                legacy_action_name="stop_tracking",
+                mcp_name="self.tracking.stop",
             ),
             CapabilityDefinition(
                 name="start_focus_session",

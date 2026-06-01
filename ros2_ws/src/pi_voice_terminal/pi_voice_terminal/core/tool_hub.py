@@ -289,6 +289,18 @@ class ToolHub:
         if capability.name == "servo_wave":
             return adapter.wave(int(arguments["count"]))
 
+        if capability.name == "servo_shake":
+            return adapter.shake(int(arguments["count"]))
+
+        if capability.name == "servo_nod":
+            return adapter.nod(int(arguments["count"]))
+
+        if capability.name == "start_tracking":
+            return adapter.start_tracking(str(arguments.get("target_label", "person")))
+
+        if capability.name == "stop_tracking":
+            return adapter.stop_tracking()
+
         if capability.name == "start_focus_session":
             return adapter.start(
                 int(arguments["duration_minutes"]),
