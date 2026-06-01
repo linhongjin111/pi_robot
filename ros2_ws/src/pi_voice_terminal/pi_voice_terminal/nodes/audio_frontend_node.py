@@ -19,7 +19,7 @@ from ..core.audio import (
     write_pcm_wav,
 )
 from ..core.audio_frontend import AudioFrontendProcessor
-from ..core.clients import WhisperHttpClient
+from ..core.clients import QwenAsrClient, WhisperHttpClient
 from ..core.config import EndpointConfig
 from ..core.envelopes import (
     AsrTextEnvelope,
@@ -48,6 +48,17 @@ class AudioFrontendNode(Node):
         super().__init__("audio_frontend_node")
         self._config = EndpointConfig.from_env()
         self._whisper = WhisperHttpClient(self._config.whisper_base_url)
+        self._qwen_asr = (
+            QwenAsrClient(
+                self._config.qwen_asr_base_url,
+                api_key=self._config.qwen_asr_api_key or "",
+                model=self._config.qwen_asr_model,
+                timeout_s=self._config.qwen_asr_timeout_s,
+                prompt=self._config.qwen_asr_prompt,
+            )
+            if self._config.asr_provider == "qwen"
+            else None
+        )
 
         self._audio_capture_publisher = self.create_publisher(String, ASSISTANT_AUDIO_CAPTURE_TOPIC, 10)
         self._audio_segment_publisher = self.create_publisher(String, ASSISTANT_AUDIO_SEGMENT_TOPIC, 10)
@@ -105,6 +116,7 @@ class AudioFrontendNode(Node):
         )
         self.get_logger().info(
             "audio_frontend_node started; "
+            f"asr_provider={self._config.asr_provider} "
             f"whisper={self._config.whisper_base_url} "
             f"vad_engine={self._active_vad_engine}"
         )
@@ -217,6 +229,7 @@ class AudioFrontendNode(Node):
                         created_at_ms=now_ms(),
                         session_started_at_ms=request.session_started_at_ms,
                         is_final_chunk=True,
+                        audio_path=self._config.wake_word_ack_audio_path or None,
                     ).to_json()
                 )
             )
@@ -348,6 +361,16 @@ class AudioFrontendNode(Node):
         max_segment_duration_s: int | None,
         prebuffer_pcm: bytes | None = None,
     ) -> tuple[Path, int, str, str | None, str | None]:
+        if self._config.asr_provider == "qwen":
+            return self._capture_live_audio_with_qwen_asr(
+                session_id=session_id,
+                trigger=trigger,
+                language=language,
+                timeout_s=timeout_s,
+                max_segment_duration_s=max_segment_duration_s,
+                prebuffer_pcm=prebuffer_pcm,
+            )
+
         process: subprocess.Popen[bytes] | None = None
         started = monotonic()
         result_text = ""
@@ -443,6 +466,75 @@ class AudioFrontendNode(Node):
         finally:
             if stream_session is not None:
                 stream_session.close()
+            if process is not None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                process.wait(timeout=1.0)
+
+    def _capture_live_audio_with_qwen_asr(
+        self,
+        *,
+        session_id: str,
+        trigger: str,
+        language: str,
+        timeout_s: float | None,
+        max_segment_duration_s: int | None,
+        prebuffer_pcm: bytes | None = None,
+    ) -> tuple[Path, int, str, str | None, str | None]:
+        if self._qwen_asr is None:
+            raise RuntimeError("qwen asr provider is selected but client is not initialized")
+
+        process: subprocess.Popen[bytes] | None = None
+        started = monotonic()
+        seed_windows = self._split_processed_pcm(prebuffer_pcm or b"")
+        command = build_arecord_stream_command(
+            device=self._config.audio_capture_device,
+            sample_rate_hz=self._config.audio_capture_source_sample_rate_hz,
+            channels=self._config.audio_capture_source_channels,
+            sample_format=self._config.audio_capture_source_sample_format,
+        )
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            if process.stdout is None:
+                raise RuntimeError("audio capture stream stdout unavailable")
+
+            pcm_bytes = self._read_next_voice_segment_streaming(
+                process.stdout,
+                timeout_s=timeout_s,
+                max_segment_duration_s=max_segment_duration_s,
+                on_window=lambda _window: None,
+                seed_windows=seed_windows,
+            )
+            if not pcm_bytes:
+                raise TimeoutError("no speech captured before timeout")
+
+            target_directory = self._segment_dir if "wake_word" in trigger else self._raw_dir
+            output_path = target_directory / f"{session_id}.wav"
+            write_pcm_wav(
+                str(output_path),
+                pcm_bytes,
+                sample_rate_hz=self._config.audio_sample_rate_hz,
+                channels=self._config.audio_channels,
+            )
+
+            transcription = self._qwen_asr.transcribe_file(str(output_path), language=language)
+            if not transcription.text.strip():
+                raise RuntimeError("qwen ASR completed without text")
+            return (
+                output_path,
+                int((monotonic() - started) * 1000),
+                transcription.text.strip(),
+                transcription.language,
+                None,
+            )
+        finally:
             if process is not None:
                 process.terminate()
                 try:

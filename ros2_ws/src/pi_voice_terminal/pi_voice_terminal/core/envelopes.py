@@ -225,6 +225,7 @@ class ActionResultEnvelope(JsonEnvelope):
     receipts: list[dict[str, Any]] = field(default_factory=list)
     ok: bool = True
     error: str | None = None
+    source: str = "session_orchestrator"
 
     @classmethod
     def from_json(cls, raw: str) -> "ActionResultEnvelope":
@@ -238,6 +239,7 @@ class ActionResultEnvelope(JsonEnvelope):
             receipts=receipts if isinstance(receipts, list) else [],
             ok=bool(data.get("ok", True)),
             error=data.get("error"),
+            source=str(data.get("source", "session_orchestrator")),
         )
 
     def parsed_receipts(self) -> list[SkillReceipt]:
@@ -252,6 +254,7 @@ class TtsRequestEnvelope(JsonEnvelope):
     session_started_at_ms: int
     voice: str | None = None
     is_final_chunk: bool = True
+    audio_path: str | None = None
 
     @classmethod
     def from_json(cls, raw: str) -> "TtsRequestEnvelope":
@@ -268,11 +271,31 @@ class PlaybackStateEnvelope(JsonEnvelope):
     latency_ms: int
     audio_path: str | None = None
     error: str | None = None
+    provider: str | None = None
+    text_chars: int = 0
+    sample_rate_hz: int | None = None
+    chunk_sequence: int | None = None
 
     @classmethod
     def from_json(cls, raw: str) -> "PlaybackStateEnvelope":
         data = json.loads(raw)
-        return cls(**data)
+        return cls(
+            session_id=data["session_id"],
+            state=data["state"],
+            created_at_ms=int(data["created_at_ms"]),
+            session_started_at_ms=int(data["session_started_at_ms"]),
+            latency_ms=int(data["latency_ms"]),
+            audio_path=data.get("audio_path"),
+            error=data.get("error"),
+            provider=data.get("provider"),
+            text_chars=int(data.get("text_chars", 0)),
+            sample_rate_hz=(
+                int(data["sample_rate_hz"]) if data.get("sample_rate_hz") is not None else None
+            ),
+            chunk_sequence=(
+                int(data["chunk_sequence"]) if data.get("chunk_sequence") is not None else None
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -318,6 +341,7 @@ class TrackingCommandEnvelope(JsonEnvelope):
     session_id: str = ""
     target_label: str | None = None
     reason: str | None = None
+    count: int = 1
     source: str = "tool_hub"
 
     @classmethod
@@ -334,6 +358,7 @@ class TrackingCommandEnvelope(JsonEnvelope):
                 else None
             ),
             reason=str(data.get("reason")) if isinstance(data.get("reason"), str) else None,
+            count=int(data.get("count", 1)),
             source=str(data.get("source", "tool_hub")),
         )
 
@@ -519,6 +544,7 @@ class FocusStateEnvelope(JsonEnvelope):
     phone_present: bool = False
     away_count: int = 0
     phone_missing_count: int = 0
+    unstable_count: int = 0
     last_snapshot_path: str | None = None
     message: str = ""
 
@@ -537,6 +563,7 @@ class FocusStateEnvelope(JsonEnvelope):
             phone_present=bool(data.get("phone_present", False)),
             away_count=int(data.get("away_count", 0)),
             phone_missing_count=int(data.get("phone_missing_count", 0)),
+            unstable_count=int(data.get("unstable_count", 0)),
             last_snapshot_path=(
                 str(data.get("last_snapshot_path"))
                 if isinstance(data.get("last_snapshot_path"), str)

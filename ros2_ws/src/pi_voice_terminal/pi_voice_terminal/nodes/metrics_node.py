@@ -163,6 +163,7 @@ class MetricsNode(Node):
                 "ok": envelope.ok,
                 "receipts": envelope.receipts,
                 "error": envelope.error,
+                "source": envelope.source,
             }
         )
 
@@ -175,6 +176,10 @@ class MetricsNode(Node):
             "latency_ms": envelope.latency_ms,
             "audio_path": envelope.audio_path,
             "error": envelope.error,
+            "provider": envelope.provider,
+            "text_chars": envelope.text_chars,
+            "sample_rate_hz": envelope.sample_rate_hz,
+            "chunk_sequence": envelope.chunk_sequence,
         }
         if envelope.state == "completed":
             payload["end_to_end_ms"] = envelope.created_at_ms - envelope.session_started_at_ms

@@ -5,6 +5,8 @@ import pi_voice_terminal.core.clients as clients_module
 from pi_voice_terminal.core.clients import (
     OpenClawGatewayClient,
     PiperHttpClient,
+    QwenAsrClient,
+    QwenTtsClient,
     WhisperHttpClient,
     build_openclaw_chat_request,
     extract_actions_from_tool_events,
@@ -500,6 +502,7 @@ def test_send_chat_uses_grok2api_http_when_configured(monkeypatch) -> None:
     assert fake_client.calls[0]["headers"]["Authorization"] == "Bearer api-key"
     assert fake_client.calls[0]["json"]["model"] == "grok-4.20-beta"
     assert fake_client.calls[0]["json"]["messages"][0]["role"] == "system"
+    assert "reasoning_effort" not in fake_client.calls[0]["json"]
     assert fake_client.calls[0]["json"]["tools"][0]["function"]["name"] == "query_status"
     assert fake_client.calls[0]["json"]["tool_choice"] == "auto"
     assert fake_client.calls[0]["json"]["stream"] is False
@@ -560,9 +563,37 @@ def test_stream_chat_uses_grok2api_sse_when_configured(monkeypatch) -> None:
     assert fake_client.calls[0]["path"] == "/v1/chat/completions"
     assert fake_client.calls[0]["json"]["model"] == "grok-4.20-beta"
     assert fake_client.calls[0]["json"]["messages"][0]["role"] == "system"
+    assert "reasoning_effort" not in fake_client.calls[0]["json"]
     assert fake_client.calls[0]["json"]["tools"][0]["function"]["name"] == "query_status"
     assert fake_client.calls[0]["json"]["tool_choice"] == "auto"
     assert fake_client.calls[0]["json"]["stream"] is True
+
+
+def test_grok2api_reasoning_effort_is_optional_env_override(monkeypatch) -> None:
+    monkeypatch.setenv("GROK2API_REASONING_EFFORT", "low")
+
+    client = OpenClawGatewayClient(
+        "http://127.0.0.1:8000",
+        token="api-key",
+        function_tools=[],
+    )
+
+    payload = client._build_http_chat_payload(message="你好", stream=False)
+
+    assert payload["reasoning_effort"] == "low"
+
+
+def test_grok2api_uses_json_output_for_local_action_planner() -> None:
+    request = build_openclaw_chat_request("打开绿色的灯")
+    client = OpenClawGatewayClient(
+        "http://127.0.0.1:8000",
+        token="api-key",
+        function_tools=[],
+    )
+
+    payload = client._build_http_chat_payload(message=request.message, stream=False)
+
+    assert payload["response_format"] == {"type": "json_object"}
 
 
 def test_whisper_transcribe_file_normalizes_traditional_chinese(monkeypatch, tmp_path: Path) -> None:
@@ -591,6 +622,60 @@ def test_whisper_transcribe_file_normalizes_traditional_chinese(monkeypatch, tmp
 
     assert result.text == "大开红色的灯"
     assert result.language == "zh"
+
+
+def test_qwen_asr_transcribe_file_uses_chat_completions_audio_payload(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    class FakeResponse:
+        headers = {"content-type": "application/json"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "你好，小派。帮我打开绿色的灯。",
+                            "annotations": [{"type": "audio_info", "language": "zh"}],
+                        }
+                    }
+                ]
+            }
+
+    class FakeHttpClient:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        def post(self, path: str, *, headers: dict[str, str], json: dict[str, object]):
+            self.calls.append({"path": path, "headers": headers, "json": json})
+            return FakeResponse()
+
+    fake_client = FakeHttpClient()
+    monkeypatch.setattr(clients_module.httpx, "Client", lambda *args, **kwargs: fake_client)
+
+    audio_path = tmp_path / "audio.wav"
+    audio_path.write_bytes(b"RIFFstub")
+    client = QwenAsrClient(
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        api_key="test-key",
+        prompt="短中文控制指令。",
+    )
+
+    result = client.transcribe_file(str(audio_path), language="zh")
+
+    assert result.text == "你好，小派。帮我打开绿色的灯。"
+    assert result.language == "zh"
+    assert fake_client.calls[0]["path"] == "/chat/completions"
+    assert fake_client.calls[0]["headers"]["Authorization"] == "Bearer test-key"
+    payload = fake_client.calls[0]["json"]
+    assert payload["model"] == "qwen3-asr-flash"
+    assert payload["messages"][0]["role"] == "system"
+    assert payload["messages"][1]["content"][0]["type"] == "input_audio"
+    assert payload["asr_options"]["language"] == "zh"
 
 
 def test_piper_stream_synthesize_yields_start_audio_and_end(monkeypatch) -> None:
@@ -629,6 +714,62 @@ def test_piper_stream_synthesize_yields_start_audio_and_end(monkeypatch) -> None
     assert events[0].sample_rate_hz == 22050
     assert events[1].audio == b"\x01\x02"
     assert fake_ws.sent == [{"text": "你好", "voice": None}]
+
+
+def test_qwen_tts_stream_synthesize_uses_dashscope_websocket_protocol(monkeypatch) -> None:
+    class FakeWebSocket:
+        def __init__(self) -> None:
+            self._frames: list[str | bytes] = [
+                json.dumps({"header": {"event": "task-started"}}),
+                b"\x01\x02",
+                b"\x03\x04",
+                json.dumps({"header": {"event": "task-finished"}}),
+            ]
+            self.sent: list[dict[str, object]] = []
+            self.headers: dict[str, str] = {}
+
+        def __enter__(self) -> "FakeWebSocket":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+        def recv(self, timeout: float | None = None) -> str | bytes:
+            del timeout
+            if not self._frames:
+                raise TimeoutError
+            return self._frames.pop(0)
+
+        def send(self, payload: str | bytes) -> None:
+            self.sent.append(json.loads(payload))
+
+    fake_ws = FakeWebSocket()
+
+    def fake_connect(*args, **kwargs):
+        del args
+        fake_ws.headers = kwargs["additional_headers"]
+        return fake_ws
+
+    monkeypatch.setattr(clients_module, "ws_connect", fake_connect)
+
+    client = QwenTtsClient(
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference",
+        api_key="test-key",
+        model="cosyvoice-v3-flash",
+        voice="longanyang",
+    )
+    events = list(client.stream_synthesize("你好"))
+
+    assert [event.kind for event in events] == ["start", "audio", "audio", "end"]
+    assert events[0].sample_rate_hz == 22050
+    assert events[1].audio == b"\x01\x02"
+    assert fake_ws.headers["Authorization"] == "bearer test-key"
+    assert fake_ws.sent[0]["header"]["action"] == "run-task"
+    assert fake_ws.sent[0]["payload"]["model"] == "cosyvoice-v3-flash"
+    assert fake_ws.sent[0]["payload"]["parameters"]["voice"] == "longanyang"
+    assert fake_ws.sent[1]["header"]["action"] == "continue-task"
+    assert fake_ws.sent[1]["payload"]["input"]["text"] == "你好"
+    assert fake_ws.sent[2]["header"]["action"] == "finish-task"
 
 
 def test_whisper_stream_session_sends_audio_and_receives_events(monkeypatch) -> None:
@@ -707,9 +848,11 @@ def test_dialog_reply_and_action_result_round_trip() -> None:
         session_started_at_ms=1,
         latency_ms=10,
         receipts=[{"ok": True, "name": "set_led", "latency_ms": 10, "message": "ok"}],
+        source="focus_guardian_node",
     )
     parsed_result = ActionResultEnvelope.from_json(action_result.to_json())
     assert parsed_result.parsed_receipts()[0].name == "set_led"
+    assert parsed_result.source == "focus_guardian_node"
 
 
 def test_endpoint_config_reads_token_file(tmp_path: Path, monkeypatch) -> None:
@@ -740,3 +883,32 @@ def test_endpoint_config_defaults_wake_ack_prompt(monkeypatch) -> None:
 
     assert config.wake_word_ack_enabled is True
     assert config.wake_word_ack_text == "我在，请讲"
+
+
+def test_endpoint_config_enables_streaming_tts_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("ASSISTANT_STREAMING_TTS_ENABLED", raising=False)
+
+    config = EndpointConfig.from_env()
+
+    assert config.streaming_tts_enabled is True
+
+
+def test_endpoint_config_can_disable_streaming_tts(monkeypatch) -> None:
+    monkeypatch.setenv("ASSISTANT_STREAMING_TTS_ENABLED", "false")
+
+    config = EndpointConfig.from_env()
+
+    assert config.streaming_tts_enabled is False
+
+
+def test_endpoint_config_defaults_to_qwen_tts_with_asr_key_fallback(monkeypatch) -> None:
+    monkeypatch.delenv("ASSISTANT_TTS_PROVIDER", raising=False)
+    monkeypatch.delenv("QWEN_TTS_API_KEY", raising=False)
+    monkeypatch.setenv("QWEN_ASR_API_KEY", "asr-key")
+
+    config = EndpointConfig.from_env()
+
+    assert config.tts_provider == "qwen"
+    assert config.qwen_tts_api_key == "asr-key"
+    assert config.qwen_tts_model == "cosyvoice-v3-flash"
+    assert config.qwen_tts_voice == "longanhuan"

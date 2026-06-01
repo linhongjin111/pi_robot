@@ -89,7 +89,13 @@ class EndpointConfig:
     wake_word_template_dir: str
     wake_word_kws_threshold: float
     wake_word_kws_bootstrap_limit: int
+    asr_provider: str
     whisper_base_url: str
+    qwen_asr_base_url: str
+    qwen_asr_api_key: str | None
+    qwen_asr_model: str
+    qwen_asr_prompt: str
+    qwen_asr_timeout_s: float
     grok2api_base_url: str
     openai_http_base_url: str
     openclaw_ws_base_url: str
@@ -106,6 +112,15 @@ class EndpointConfig:
     llm_enable_mqtt_connector: bool
     llm_enable_serial_rpc_connector: bool
     asr_require_streaming: bool
+    streaming_tts_enabled: bool
+    tts_provider: str
+    qwen_tts_base_ws_url: str
+    qwen_tts_api_key: str | None
+    qwen_tts_model: str
+    qwen_tts_voice: str
+    qwen_tts_sample_rate_hz: int
+    qwen_tts_audio_format: str
+    qwen_tts_timeout_s: float
     piper_base_url: str
     assistant_log_dir: str
     playback_enabled: bool
@@ -150,6 +165,28 @@ class EndpointConfig:
     focus_snapshot_interval_seconds: int
     focus_phone_roi: str
     focus_phone_roi_edge_threshold: float
+    tracking_pan_gpio_pin: int
+    tracking_tilt_gpio_pin: int
+    tracking_use_pigpio: bool
+    tracking_update_hz: int
+    tracking_model_path: str
+    tracking_labels_path: str
+    tracking_detection_threshold: float
+    tracking_min_target_area_ratio: float
+    tracking_pan_initial_angle: float
+    tracking_tilt_initial_angle: float
+    tracking_pan_kp: float
+    tracking_tilt_kp: float
+    tracking_pan_deadband_px: float
+    tracking_tilt_deadband_px: float
+    tracking_pan_max_step: float
+    tracking_tilt_max_step: float
+    tracking_stable_deadband_px: float
+    tracking_stable_min_frames: int
+    tracking_lost_grace_frames: int
+    tracking_unstable_grace_frames: int
+    tracking_stable_recovery_frames: int
+    tracking_large_motion_step_degrees: float
     allowed_permission_scopes: tuple[str, ...]
     mcp_chat_enabled: bool
     mqtt_bridge_enabled: bool
@@ -179,6 +216,7 @@ class EndpointConfig:
     wake_word_followup_timeout_seconds: int
     wake_word_ack_enabled: bool
     wake_word_ack_text: str
+    wake_word_ack_audio_path: str
     barge_in_enabled: bool
 
     @classmethod
@@ -262,7 +300,25 @@ class EndpointConfig:
                 1,
                 _read_int_env("ASSISTANT_WAKE_WORD_KWS_BOOTSTRAP_LIMIT", 5),
             ),
+            asr_provider=os.environ.get("ASSISTANT_ASR_PROVIDER", "whisper").strip().lower()
+            or "whisper",
             whisper_base_url=os.environ.get("WHISPER_BASE_URL", "http://127.0.0.1:8081"),
+            qwen_asr_base_url=os.environ.get(
+                "QWEN_ASR_BASE_URL",
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            ).strip(),
+            qwen_asr_api_key=(
+                os.environ.get("QWEN_ASR_API_KEY")
+                or os.environ.get("DASHSCOPE_API_KEY")
+                or _read_optional_text_file(os.environ.get("QWEN_ASR_API_KEY_FILE"))
+            ),
+            qwen_asr_model=os.environ.get("QWEN_ASR_MODEL", "qwen3-asr-flash").strip()
+            or "qwen3-asr-flash",
+            qwen_asr_prompt=os.environ.get(
+                "QWEN_ASR_PROMPT",
+                "这是树莓派语音助手的短中文控制指令，常见词包括：你好小派、打开绿色的灯、打开红色的灯、打开蓝色的灯、开始专注、停止专注。",
+            ).strip(),
+            qwen_asr_timeout_s=max(1.0, _read_float_env("QWEN_ASR_TIMEOUT_SECONDS", 45.0)),
             grok2api_base_url=legacy_provider_url,
             openai_http_base_url=openai_http_base_url,
             openclaw_ws_base_url=openclaw_ws_base_url,
@@ -304,6 +360,28 @@ class EndpointConfig:
                 False,
             ),
             asr_require_streaming=_read_bool_env("ASSISTANT_ASR_REQUIRE_STREAMING", True),
+            streaming_tts_enabled=_read_bool_env("ASSISTANT_STREAMING_TTS_ENABLED", True),
+            tts_provider=os.environ.get("ASSISTANT_TTS_PROVIDER", "qwen").strip().lower()
+            or "qwen",
+            qwen_tts_base_ws_url=os.environ.get(
+                "QWEN_TTS_BASE_WS_URL",
+                "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference",
+            ).strip(),
+            qwen_tts_api_key=(
+                os.environ.get("QWEN_TTS_API_KEY")
+                or os.environ.get("QWEN_ASR_API_KEY")
+                or os.environ.get("DASHSCOPE_API_KEY")
+                or _read_optional_text_file(os.environ.get("QWEN_TTS_API_KEY_FILE"))
+                or _read_optional_text_file(os.environ.get("QWEN_ASR_API_KEY_FILE"))
+            ),
+            qwen_tts_model=os.environ.get("QWEN_TTS_MODEL", "cosyvoice-v3-flash").strip()
+            or "cosyvoice-v3-flash",
+            qwen_tts_voice=os.environ.get("QWEN_TTS_VOICE", "longanhuan").strip()
+            or "longanhuan",
+            qwen_tts_sample_rate_hz=max(8000, _read_int_env("QWEN_TTS_SAMPLE_RATE_HZ", 22050)),
+            qwen_tts_audio_format=os.environ.get("QWEN_TTS_AUDIO_FORMAT", "pcm").strip().lower()
+            or "pcm",
+            qwen_tts_timeout_s=max(1.0, _read_float_env("QWEN_TTS_TIMEOUT_SECONDS", 45.0)),
             piper_base_url=os.environ.get("PIPER_BASE_URL", "http://127.0.0.1:5000"),
             assistant_log_dir=os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
             playback_enabled=_read_bool_env("ASSISTANT_PLAYBACK_ENABLED", True),
@@ -345,8 +423,8 @@ class EndpointConfig:
                 "ASSISTANT_LED_RED_GPIO_PIN",
                 _read_int_env("ASSISTANT_LED_GPIO_PIN", 17),
             ),
-            led_green_gpio_pin=_read_int_env("ASSISTANT_LED_GREEN_GPIO_PIN", 27),
-            led_blue_gpio_pin=_read_int_env("ASSISTANT_LED_BLUE_GPIO_PIN", 22),
+            led_green_gpio_pin=_read_int_env("ASSISTANT_LED_GREEN_GPIO_PIN", 22),
+            led_blue_gpio_pin=_read_int_env("ASSISTANT_LED_BLUE_GPIO_PIN", 27),
             led_default_color=led_default_color,
             led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
             focus_enabled=_read_bool_env("ASSISTANT_FOCUS_ENABLED", True),
@@ -387,6 +465,74 @@ class EndpointConfig:
             focus_phone_roi_edge_threshold=max(
                 0.001,
                 _read_float_env("ASSISTANT_FOCUS_PHONE_ROI_EDGE_THRESHOLD", 0.035),
+            ),
+            tracking_pan_gpio_pin=_read_int_env("ASSISTANT_TRACKING_PAN_GPIO_PIN", 12),
+            tracking_tilt_gpio_pin=_read_int_env("ASSISTANT_TRACKING_TILT_GPIO_PIN", 23),
+            tracking_use_pigpio=_read_bool_env("ASSISTANT_TRACKING_USE_PIGPIO", False),
+            tracking_update_hz=max(1, _read_int_env("ASSISTANT_TRACKING_UPDATE_HZ", 10)),
+            tracking_model_path=os.environ.get(
+                "ASSISTANT_TRACKING_MODEL_PATH",
+                "/models/tracking/detect.tflite",
+            ),
+            tracking_labels_path=os.environ.get(
+                "ASSISTANT_TRACKING_LABELS_PATH",
+                "/models/tracking/coco_labels.txt",
+            ),
+            tracking_detection_threshold=max(
+                0.05,
+                min(0.99, _read_float_env("ASSISTANT_TRACKING_DETECTION_THRESHOLD", 0.6)),
+            ),
+            tracking_min_target_area_ratio=max(
+                0.001,
+                _read_float_env("ASSISTANT_TRACKING_MIN_TARGET_AREA_RATIO", 0.015),
+            ),
+            tracking_pan_initial_angle=_read_float_env(
+                "ASSISTANT_TRACKING_PAN_INITIAL_ANGLE", 0.0
+            ),
+            tracking_tilt_initial_angle=_read_float_env(
+                "ASSISTANT_TRACKING_TILT_INITIAL_ANGLE", -80.0
+            ),
+            tracking_pan_kp=_read_float_env("ASSISTANT_TRACKING_PAN_KP", -10.0),
+            tracking_tilt_kp=_read_float_env("ASSISTANT_TRACKING_TILT_KP", -10.0),
+            tracking_pan_deadband_px=max(
+                0.0,
+                _read_float_env("ASSISTANT_TRACKING_PAN_DEADBAND_PX", 55.0),
+            ),
+            tracking_tilt_deadband_px=max(
+                0.0,
+                _read_float_env("ASSISTANT_TRACKING_TILT_DEADBAND_PX", 45.0),
+            ),
+            tracking_pan_max_step=max(
+                0.1,
+                _read_float_env("ASSISTANT_TRACKING_PAN_MAX_STEP", 1.0),
+            ),
+            tracking_tilt_max_step=max(
+                0.1,
+                _read_float_env("ASSISTANT_TRACKING_TILT_MAX_STEP", 1.0),
+            ),
+            tracking_stable_deadband_px=max(
+                1.0,
+                _read_float_env("ASSISTANT_TRACKING_STABLE_DEADBAND_PX", 70.0),
+            ),
+            tracking_stable_min_frames=max(
+                1,
+                _read_int_env("ASSISTANT_TRACKING_STABLE_MIN_FRAMES", 3),
+            ),
+            tracking_lost_grace_frames=max(
+                1,
+                _read_int_env("ASSISTANT_TRACKING_LOST_GRACE_FRAMES", 10),
+            ),
+            tracking_unstable_grace_frames=max(
+                1,
+                _read_int_env("ASSISTANT_TRACKING_UNSTABLE_GRACE_FRAMES", 6),
+            ),
+            tracking_stable_recovery_frames=max(
+                1,
+                _read_int_env("ASSISTANT_TRACKING_STABLE_RECOVERY_FRAMES", 3),
+            ),
+            tracking_large_motion_step_degrees=max(
+                0.1,
+                _read_float_env("ASSISTANT_TRACKING_LARGE_MOTION_STEP_DEGREES", 0.8),
             ),
             allowed_permission_scopes=_read_csv_env("ASSISTANT_ALLOWED_PERMISSION_SCOPES")
             or ("*",),
@@ -450,6 +596,7 @@ class EndpointConfig:
             wake_word_ack_enabled=_read_bool_env("ASSISTANT_WAKE_ACK_ENABLED", True),
             wake_word_ack_text=os.environ.get("ASSISTANT_WAKE_ACK_TEXT", "我在，请讲").strip()
             or "我在，请讲",
+            wake_word_ack_audio_path=os.environ.get("ASSISTANT_WAKE_ACK_AUDIO_PATH", "").strip(),
             barge_in_enabled=_read_bool_env("ASSISTANT_BARGE_IN_ENABLED", True),
         )
 

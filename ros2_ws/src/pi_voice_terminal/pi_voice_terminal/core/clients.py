@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import re
+from base64 import b64encode
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, time
@@ -126,6 +127,14 @@ _LOCAL_ACTION_HINTS = (
     "喇叭",
     "servo",
     "舵机",
+    "看着我",
+    "盯着我",
+    "跟踪我",
+    "追踪我",
+    "跟着我",
+    "别看我",
+    "停止跟踪",
+    "人脸跟踪",
     "状态",
     "设备状态",
     "系统状态",
@@ -438,12 +447,19 @@ def build_openclaw_chat_request(user_text: str) -> OpenClawChatRequest:
             "请优先给出紧凑结果，不要输出思考过程、不要输出 Markdown。"
             "如果用户请求可以映射到本地技能，请只输出一个 JSON 对象，格式为 "
             '{"reply_text":"好的，已帮你打开灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
-            "可用技能只有 set_led、servo_wave、query_status、set_volume。"
+            "可用技能只有 set_led、servo_wave、servo_shake、servo_nod、start_tracking、stop_tracking、query_status、set_volume。"
+            "servo_shake 表示左右摇头；servo_nod 表示上下点头；servo_wave 表示组合摆动。"
+            "start_tracking 表示摄像头和云台开始看着用户，arguments 可为 {\"target_label\":\"person\"} 或 {\"target_label\":\"face\"}；stop_tracking 的 arguments 必须是空对象。"
             "颜色只允许 red、green、blue；音量范围 0 到 100；query_status 的 arguments 必须是空对象。"
             f"用户请求：{request}"
         ),
         idle_after_content_ms=600,
     )
+
+
+def _requires_json_output_response(message: str) -> bool:
+    normalized = to_simplified_chinese_text((message or "").strip()).casefold()
+    return "本地动作规划器" in normalized and "json" in normalized
 
 
 def extract_structured_reply_from_text(text: str) -> tuple[str, list[SkillAction]] | None:
@@ -677,6 +693,94 @@ class WhisperHttpClient:
         )
 
 
+class QwenAsrClient:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        api_key: str,
+        model: str = "qwen3-asr-flash",
+        timeout_s: float = 45.0,
+        prompt: str = "",
+    ) -> None:
+        if not api_key:
+            raise ValueError("qwen asr api key is not configured")
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._model = model
+        self._prompt = prompt.strip()
+        self._client = httpx.Client(base_url=self._base_url, timeout=timeout_s)
+
+    def transcribe_file(self, file_path: str, *, language: str | None = None) -> WhisperTranscription:
+        path = Path(file_path)
+        audio_b64 = b64encode(path.read_bytes()).decode("ascii")
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": f"data:audio/wav;base64,{audio_b64}",
+                            },
+                        }
+                    ],
+                }
+            ],
+            "stream": False,
+            "asr_options": {
+                "enable_itn": False,
+            },
+        }
+        normalized_language = language if language and language != "auto" else "zh"
+        if normalized_language:
+            payload["asr_options"]["language"] = normalized_language
+        if self._prompt:
+            payload["messages"].insert(
+                0,
+                {
+                    "role": "system",
+                    "content": [{"type": "text", "text": self._prompt}],
+                },
+            )
+
+        response = self._client.post(
+            "/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self._api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+        response.raise_for_status()
+        result = response.json()
+        text = ""
+        detected_language = normalized_language
+        if isinstance(result, dict):
+            choices = result.get("choices")
+            choice = choices[0] if isinstance(choices, list) and choices else {}
+            message = choice.get("message") if isinstance(choice, dict) else {}
+            if isinstance(message, dict):
+                content = message.get("content")
+                if isinstance(content, str):
+                    text = content
+                annotations = message.get("annotations")
+                if isinstance(annotations, list):
+                    for annotation in annotations:
+                        if not isinstance(annotation, dict):
+                            continue
+                        if isinstance(annotation.get("language"), str):
+                            detected_language = annotation["language"]
+                            break
+        return WhisperTranscription(
+            text=to_simplified_chinese_text(text.strip()),
+            language=detected_language,
+            raw=result if isinstance(result, dict) else {"text": text},
+        )
+
+
 class PiperHttpClient:
     def __init__(self, base_url: str, timeout_s: float = 60.0) -> None:
         self._base_url = base_url.rstrip("/")
@@ -730,6 +834,119 @@ class PiperHttpClient:
                 yield PiperStreamEvent(kind=event_type or "unknown", payload=payload)
 
 
+class QwenTtsClient:
+    def __init__(
+        self,
+        base_ws_url: str,
+        *,
+        api_key: str,
+        model: str = "cosyvoice-v3-flash",
+        voice: str = "longanyang",
+        sample_rate_hz: int = 22050,
+        audio_format: str = "pcm",
+        timeout_s: float = 45.0,
+    ) -> None:
+        if not api_key:
+            raise ValueError("qwen tts api key is not configured")
+        self._base_ws_url = base_ws_url
+        self._api_key = api_key
+        self._model = model
+        self._voice = voice
+        self._sample_rate_hz = sample_rate_hz
+        self._audio_format = audio_format
+        self._timeout_s = timeout_s
+
+    def stream_synthesize(self, text: str, *, voice: str | None = None) -> Iterator[PiperStreamEvent]:
+        task_id = str(uuid4())
+        selected_voice = voice or self._voice
+        run_task = {
+            "header": {
+                "action": "run-task",
+                "task_id": task_id,
+                "streaming": "duplex",
+            },
+            "payload": {
+                "task_group": "audio",
+                "task": "tts",
+                "function": "SpeechSynthesizer",
+                "model": self._model,
+                "parameters": {
+                    "text_type": "PlainText",
+                    "voice": selected_voice,
+                    "format": self._audio_format,
+                    "sample_rate": self._sample_rate_hz,
+                    "volume": 50,
+                    "rate": 1,
+                    "pitch": 1,
+                    "enable_ssml": False,
+                },
+                "input": {},
+            },
+        }
+        continue_task = {
+            "header": {
+                "action": "continue-task",
+                "task_id": task_id,
+                "streaming": "duplex",
+            },
+            "payload": {"input": {"text": text}},
+        }
+        finish_task = {
+            "header": {
+                "action": "finish-task",
+                "task_id": task_id,
+                "streaming": "duplex",
+            },
+            "payload": {"input": {}},
+        }
+
+        with ws_connect(
+            self._base_ws_url,
+            additional_headers={
+                "Authorization": f"bearer {self._api_key}",
+                "X-DashScope-DataInspection": "enable",
+            },
+            open_timeout=self._timeout_s,
+            close_timeout=2.0,
+            max_size=20 * 1024 * 1024,
+        ) as ws:
+            ws.send(json.dumps(run_task, ensure_ascii=False))
+            while True:
+                raw_frame = ws.recv(timeout=self._timeout_s)
+                if isinstance(raw_frame, bytes):
+                    yield PiperStreamEvent(kind="audio", audio=raw_frame)
+                    continue
+
+                payload = json.loads(raw_frame)
+                if not isinstance(payload, dict):
+                    raise RuntimeError("qwen tts stream frame must be a JSON object")
+
+                header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+                event = str(header.get("event", "")).strip().lower()
+                if event in {"task-failed", "failed"}:
+                    message = header.get("error_message") or header.get("message") or payload
+                    raise RuntimeError(f"qwen tts failed: {message}")
+                if event == "task-started":
+                    yield PiperStreamEvent(
+                        kind="start",
+                        sample_rate_hz=self._sample_rate_hz,
+                        payload={"voice": selected_voice, "model": self._model},
+                    )
+                    ws.send(json.dumps(continue_task, ensure_ascii=False))
+                    ws.send(json.dumps(finish_task, ensure_ascii=False))
+                    continue
+                if event == "task-finished":
+                    yield PiperStreamEvent(kind="end", payload=payload)
+                    return
+
+    def synthesize(self, text: str, *, voice: str | None = None) -> PiperSynthesis:
+        audio = bytearray()
+        for event in self.stream_synthesize(text, voice=voice):
+            if event.kind == "audio":
+                audio.extend(event.audio)
+        return PiperSynthesis(audio=bytes(audio), content_type="audio/pcm")
+
+
 class OpenClawGatewayClient:
     def __init__(
         self,
@@ -756,6 +973,7 @@ class OpenClawGatewayClient:
             os.environ.get("GROK2API_MODEL", _DEFAULT_GROK2API_MODEL).strip()
             or _DEFAULT_GROK2API_MODEL
         )
+        self._grok2api_reasoning_effort = os.environ.get("GROK2API_REASONING_EFFORT", "").strip()
         effective_function_tools = (
             function_tools
             if function_tools is not None
@@ -1329,8 +1547,11 @@ class OpenClawGatewayClient:
                 {"role": "user", "content": message},
             ],
             "stream": stream,
-            "reasoning_effort": "none",
         }
+        if self._grok2api_reasoning_effort:
+            payload["reasoning_effort"] = self._grok2api_reasoning_effort
+        if _requires_json_output_response(message):
+            payload["response_format"] = {"type": "json_object"}
         if self._function_tools:
             payload["tools"] = [
                 json.loads(json.dumps(tool, ensure_ascii=False)) for tool in self._function_tools

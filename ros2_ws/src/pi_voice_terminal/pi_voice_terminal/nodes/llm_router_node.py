@@ -107,7 +107,7 @@ class LlmRouterNode(Node):
         selection: DialogRouteSelection,
     ) -> None:
         started = monotonic()
-        chunker = ReplyTextChunker()
+        chunker = ReplyTextChunker() if self._config.streaming_tts_enabled else None
         chunk_index = 0
         final_envelope: DialogReplyEnvelope | None = None
         try:
@@ -116,7 +116,7 @@ class LlmRouterNode(Node):
                 selection=selection,
                 timeout_ms=self._config.openclaw_chat_timeout_ms,
             ):
-                if event.kind == "assistant_text":
+                if event.kind == "assistant_text" and chunker is not None:
                     for chunk in chunker.push(event.delta):
                         chunk_index += 1
                         self._dialog_chunk_publisher.publish(
@@ -133,7 +133,7 @@ class LlmRouterNode(Node):
                             )
                         )
                 elif event.kind == "final" and event.result is not None:
-                    trailing_chunk = chunker.flush()
+                    trailing_chunk = chunker.flush() if chunker is not None else ""
                     if trailing_chunk:
                         chunk_index += 1
                         self._dialog_chunk_publisher.publish(

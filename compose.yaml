@@ -7,13 +7,19 @@ services:
       dockerfile: docker/ros2_app/Dockerfile
     image: pi-voice-terminal/ros2_app:dev
     network_mode: host
-    restart: unless-stopped
     env_file:
       - .env
     environment:
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-20}
       RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
       WHISPER_BASE_URL: http://127.0.0.1:${WHISPER_PORT:-8081}
+      ASSISTANT_ASR_PROVIDER: ${ASSISTANT_ASR_PROVIDER:-whisper}
+      QWEN_ASR_BASE_URL: ${QWEN_ASR_BASE_URL:-https://dashscope-intl.aliyuncs.com/compatible-mode/v1}
+      QWEN_ASR_API_KEY: ${QWEN_ASR_API_KEY:-}
+      QWEN_ASR_API_KEY_FILE: ${QWEN_ASR_API_KEY_FILE:-}
+      QWEN_ASR_MODEL: ${QWEN_ASR_MODEL:-qwen3-asr-flash}
+      QWEN_ASR_TIMEOUT_SECONDS: ${QWEN_ASR_TIMEOUT_SECONDS:-45}
+      QWEN_ASR_PROMPT: ${QWEN_ASR_PROMPT:-这是树莓派语音助手的短中文控制指令，常见词包括：你好小派、打开绿色的灯、打开红色的灯、打开蓝色的灯、开始专注、停止专注。}
       GROK2API_BASE_URL: ${GROK2API_BASE_URL:-http://127.0.0.1:8000}
       GROK2API_API_KEY: ${GROK2API_API_KEY:-}
       GROK2API_API_KEY_FILE: ${GROK2API_API_KEY_FILE:-}
@@ -21,6 +27,16 @@ services:
       GROK2API_CHAT_TIMEOUT_MS: ${GROK2API_CHAT_TIMEOUT_MS:-18000}
       GROK2API_IDLE_AFTER_CONTENT_MS: ${GROK2API_IDLE_AFTER_CONTENT_MS:-600}
       ASSISTANT_ASR_REQUIRE_STREAMING: ${ASSISTANT_ASR_REQUIRE_STREAMING:-true}
+      ASSISTANT_STREAMING_TTS_ENABLED: ${ASSISTANT_STREAMING_TTS_ENABLED:-true}
+      ASSISTANT_TTS_PROVIDER: ${ASSISTANT_TTS_PROVIDER:-qwen}
+      QWEN_TTS_BASE_WS_URL: ${QWEN_TTS_BASE_WS_URL:-wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference}
+      QWEN_TTS_API_KEY: ${QWEN_TTS_API_KEY:-}
+      QWEN_TTS_API_KEY_FILE: ${QWEN_TTS_API_KEY_FILE:-}
+      QWEN_TTS_MODEL: ${QWEN_TTS_MODEL:-cosyvoice-v3-flash}
+      QWEN_TTS_VOICE: ${QWEN_TTS_VOICE:-longanhuan}
+      QWEN_TTS_SAMPLE_RATE_HZ: ${QWEN_TTS_SAMPLE_RATE_HZ:-22050}
+      QWEN_TTS_AUDIO_FORMAT: ${QWEN_TTS_AUDIO_FORMAT:-pcm}
+      QWEN_TTS_TIMEOUT_SECONDS: ${QWEN_TTS_TIMEOUT_SECONDS:-45}
       PIPER_BASE_URL: http://127.0.0.1:${PIPER_PORT:-5000}
       ASSISTANT_LOG_DIR: ${ASSISTANT_LOG_DIR:-/workspace/logs}
       ASSISTANT_PLAYBACK_ENABLED: ${ASSISTANT_PLAYBACK_ENABLED:-true}
@@ -43,8 +59,8 @@ services:
       VAD_POSTROLL_MS: ${VAD_POSTROLL_MS:-240}
       ASSISTANT_VOLUME_CONTROL: ${ASSISTANT_VOLUME_CONTROL:-Master}
       ASSISTANT_LED_RED_GPIO_PIN: ${ASSISTANT_LED_RED_GPIO_PIN:-17}
-      ASSISTANT_LED_GREEN_GPIO_PIN: ${ASSISTANT_LED_GREEN_GPIO_PIN:-27}
-      ASSISTANT_LED_BLUE_GPIO_PIN: ${ASSISTANT_LED_BLUE_GPIO_PIN:-22}
+      ASSISTANT_LED_GREEN_GPIO_PIN: ${ASSISTANT_LED_GREEN_GPIO_PIN:-22}
+      ASSISTANT_LED_BLUE_GPIO_PIN: ${ASSISTANT_LED_BLUE_GPIO_PIN:-27}
       ASSISTANT_LED_DEFAULT_COLOR: ${ASSISTANT_LED_DEFAULT_COLOR:-red}
       ASSISTANT_LED_ACTIVE_HIGH: ${ASSISTANT_LED_ACTIVE_HIGH:-true}
       ASSISTANT_WAKE_WORD_ENABLED: ${ASSISTANT_WAKE_WORD_ENABLED:-true}
@@ -72,10 +88,14 @@ services:
       ASSISTANT_WAKE_HANDOFF_MS: ${ASSISTANT_WAKE_HANDOFF_MS:-200}
       ASSISTANT_WAKE_WORD_TRAILING_SILENCE_MS: ${ASSISTANT_WAKE_WORD_TRAILING_SILENCE_MS:-1200}
       ASSISTANT_WAKE_WORD_FOLLOWUP_TIMEOUT_SECONDS: ${ASSISTANT_WAKE_WORD_FOLLOWUP_TIMEOUT_SECONDS:-8}
-      ASSISTANT_BARGE_IN_ENABLED: ${ASSISTANT_BARGE_IN_ENABLED:-true}
+      ASSISTANT_WAKE_ACK_ENABLED: ${ASSISTANT_WAKE_ACK_ENABLED:-true}
+      ASSISTANT_WAKE_ACK_TEXT: ${ASSISTANT_WAKE_ACK_TEXT:-我在，请讲}
+      ASSISTANT_WAKE_ACK_AUDIO_PATH: ${ASSISTANT_WAKE_ACK_AUDIO_PATH:-/workspace/ros2_ws/src/pi_voice_terminal/pi_voice_terminal/assets/wake_ack_longanhuan.wav}
+      ASSISTANT_BARGE_IN_ENABLED: ${ASSISTANT_BARGE_IN_ENABLED:-false}
     devices:
       - /dev/snd:/dev/snd
       - /dev/gpiomem:/dev/gpiomem
+      - /dev/video0:/dev/video0
     volumes:
       - ./ros2_ws:/workspace/ros2_ws
       - ./logs:/workspace/logs
@@ -97,7 +117,6 @@ services:
       dockerfile: docker/whisper_local/Dockerfile
     image: pi-voice-terminal/whisper_local:dev
     network_mode: host
-    restart: unless-stopped
     env_file:
       - .env
     environment:
@@ -119,7 +138,6 @@ services:
       dockerfile: docker/piper_local/Dockerfile
     image: pi-voice-terminal/piper_local:dev
     network_mode: host
-    restart: unless-stopped
     env_file:
       - .env
     environment:

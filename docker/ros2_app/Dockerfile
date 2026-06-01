@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     libasound2-dev \
     portaudio19-dev \
+    python3-opencv \
     python3-gpiozero \
     python3-colcon-common-extensions \
     python3-pip \
@@ -26,10 +27,15 @@ RUN PIP_DEFAULT_TIMEOUT=180 python3 -m pip install --retries 5 --no-cache-dir --
     httpx \
     numpy \
     opencc-python-reimplemented \
+    pigpio \
     pypinyin \
     sentencepiece \
     sherpa-onnx \
     webrtcvad-wheels \
     websockets
+
+RUN PIP_DEFAULT_TIMEOUT=300 python3 -m pip install --retries 10 --no-cache-dir --break-system-packages \
+    --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+    ai-edge-litert==2.1.5
 
 WORKDIR /workspace
