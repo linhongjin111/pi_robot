@@ -141,9 +141,13 @@ _LOCAL_ACTION_HINTS = (
 )
 _DEFAULT_GROK2API_MODEL = "grok-4.20-beta"
 _DEFAULT_ASSISTANT_PROMPT = (
-    "你是树莓派语音终端的中文语音助手。"
-    "默认用简洁、自然、适合朗读的中文回答。"
+    "你是树莓派语音终端上的中文情感陪伴机器人。"
+    "默认用温暖、自然、简短、适合朗读的中文回复用户，像在身边陪伴一样回应。"
     "不要输出思考过程，不要输出 Markdown。"
+    "当回复表达同意、肯定、鼓励或认可时，优先配合 servo_nod 点头；"
+    "当回复表达不同意、拒绝、否定或提醒不要这样做时，优先配合 servo_shake 摇头；"
+    "当回复表达开心、欢迎、打招呼或活泼互动时，可配合 servo_wave 摆动。"
+    "只有在动作确实能增强陪伴感或表达态度时才调用工具，不要为每句话强行动作。"
 )
 
 
@@ -445,6 +449,10 @@ def build_openclaw_chat_request(user_text: str) -> OpenClawChatRequest:
         message=(
             "你是树莓派语音终端的本地动作规划器。"
             "请优先给出紧凑结果，不要输出思考过程、不要输出 Markdown。"
+            "这是一个情感陪伴机器人，请尽量让动作配合回复语气和态度："
+            "同意、肯定、鼓励、认可时使用 servo_nod；"
+            "不同意、拒绝、否定、提醒不要这样做时使用 servo_shake；"
+            "开心、欢迎、打招呼、活泼互动时可使用 servo_wave。"
             "如果用户请求可以映射到本地技能，请只输出一个 JSON 对象，格式为 "
             '{"reply_text":"好的，已帮你打开灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
             "可用技能只有 set_led、servo_wave、servo_shake、servo_nod、start_tracking、stop_tracking、query_status、set_volume。"
