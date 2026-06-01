@@ -346,6 +346,81 @@ def test_focus_guardian_led_commands_are_deduplicated() -> None:
     assert '"on": false' in published[2]
 
 
+def test_focus_guardian_uses_configured_tracking_target_label() -> None:
+    _install_ros_message_stubs()
+    from pi_voice_terminal.nodes.focus_guardian_node import FocusGuardianNode
+
+    published: list[str] = []
+    node = object.__new__(FocusGuardianNode)
+    node._config = type(
+        "Config",
+        (),
+        {
+            "focus_away_grace_seconds": 10,
+            "focus_phone_grace_seconds": 5,
+            "focus_recovery_seconds": 0,
+            "focus_tracking_target_label": "face",
+        },
+    )()
+    node._tracking_monitor = type("Monitor", (), {"reset": lambda self: None})()
+    node._tracking_command_publisher = type(
+        "Publisher",
+        (),
+        {"publish": lambda self, msg: published.append(msg.data)},
+    )()
+    node._state_publisher = type("Publisher", (), {"publish": lambda self, msg: None})()
+    node._event_publisher = type("Publisher", (), {"publish": lambda self, msg: None})()
+    node._tts_publisher = type("Publisher", (), {"publish": lambda self, msg: None})()
+    node._tool_call_publisher = type("Publisher", (), {"publish": lambda self, msg: None})()
+    node._current_led_color = None
+    node._session = None
+
+    node._start_session(duration_minutes=1, mode="deep_work")
+
+    assert len(published) == 1
+    assert TrackingCommandEnvelope.from_json(published[0]).target_label == "face"
+
+
+def test_yunet_face_detector_parses_largest_face() -> None:
+    _install_ros_message_stubs()
+    from pi_voice_terminal.nodes.vision_tracking_node import PersonFaceDetector
+
+    class FakeFaceDetector:
+        def __init__(self) -> None:
+            self.input_size: tuple[int, int] | None = None
+
+        def setInputSize(self, size: tuple[int, int]) -> None:
+            self.input_size = size
+
+        def detect(self, frame):
+            import numpy as np
+
+            return 1, np.array(
+                [
+                    [10, 10, 20, 20, 0, 0, 0, 0, 0, 0, 0.95],
+                    [50, 40, 80, 80, 0, 0, 0, 0, 0, 0, 0.8],
+                ],
+                dtype=np.float32,
+            )
+
+    detector = object.__new__(PersonFaceDetector)
+    detector._face_detector = FakeFaceDetector()
+    detector._threshold = 0.6
+    detector._min_area_ratio = 0.001
+
+    import numpy as np
+
+    detection = detector._detect_face_yunet(np.zeros((200, 200, 3), dtype=np.uint8))
+
+    assert detection is not None
+    assert detection.label == "face"
+    assert detection.score == pytest.approx(0.8)
+    assert detection.xmin == pytest.approx(0.25)
+    assert detection.ymin == pytest.approx(0.2)
+    assert detection.xmax == pytest.approx(0.65)
+    assert detection.ymax == pytest.approx(0.6)
+
+
 def test_tracking_servo_adapter_publishes_wave_command() -> None:
     from pi_voice_terminal.adapters.servo_adapter import TrackingServoAdapter
 
