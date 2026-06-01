@@ -24,6 +24,7 @@ from ..core.config import EndpointConfig
 from ..core.envelopes import AssistantStateEnvelope, AsrTextEnvelope, PlaybackStateEnvelope, now_ms
 from ..core.kws import TemplateWakeWordEngine, bootstrap_wake_word_templates
 from ..core.kws_sherpa import SherpaOnnxWakeWordDetector, resolve_sherpa_wake_assets
+from ..core.live_asr import finalize_timeout_seconds
 from ..core.playback_control import wake_detection_suppressed
 from ..core.topics import (
     ASSISTANT_PLAYBACK_STATE_TOPIC,
@@ -90,6 +91,7 @@ class WakeWordNode(Node):
         self._stop_event = Event()
         self._worker: Thread | None = None
         self._assistant_state = "IDLE"
+        self._assistant_state_changed_at = monotonic()
         self._last_wake_at = 0.0
         self._handoff_blocked_until = 0.0
         self._playback_active = False
@@ -383,19 +385,52 @@ class WakeWordNode(Node):
         except Exception:
             return
         self._assistant_state = envelope.state_to.strip().upper() or self._assistant_state
+        self._assistant_state_changed_at = monotonic()
         if self._assistant_state == "IDLE":
             self._handoff_blocked_until = 0.0
+            self._playback_active = False
+            self._playback_suppressed_until = 0.0
+            self._noise_suppressed_until = 0.0
+            self._reset_detectors()
+            return
         if self._capture_blocked():
             self._reset_detectors()
 
     def _capture_blocked(self) -> bool:
         if monotonic() < self._handoff_blocked_until:
             return True
+        if (
+            self._assistant_state in {"LISTENING", "ENDPOINTING", "ASR_RUNNING", "THINKING"}
+            and monotonic() - self._assistant_state_changed_at
+            > self._stale_busy_state_recovery_seconds()
+        ):
+            self.get_logger().warning(
+                f"forcing wake listener recovery from stale state={self._assistant_state}"
+            )
+            self._assistant_state = "IDLE"
+            self._assistant_state_changed_at = monotonic()
+            self._handoff_blocked_until = 0.0
+            self._playback_active = False
+            self._playback_suppressed_until = 0.0
+            self._noise_suppressed_until = 0.0
+            self._reset_detectors()
+            return False
         if self._assistant_state in {"LISTENING", "ENDPOINTING", "ASR_RUNNING", "THINKING", "EXECUTING"}:
             return True
         if self._assistant_state == "SPEAKING" and not self._config.barge_in_enabled:
             return True
         return False
+
+    def _stale_busy_state_recovery_seconds(self) -> float:
+        asr_timeout_s = (
+            self._config.qwen_asr_timeout_s
+            if self._config.asr_provider == "qwen"
+            else finalize_timeout_seconds(capture_timeout_s=self._config.wake_word_followup_timeout_seconds)
+        )
+        return max(
+            20.0,
+            self._config.wake_word_followup_timeout_seconds + asr_timeout_s + 8.0,
+        )
 
     def _wake_detection_suppressed(self) -> bool:
         return wake_detection_suppressed(

@@ -99,6 +99,7 @@ class SessionOrchestratorNode(Node):
 
         self._pending_spoken_reply: dict[str, str] = {}
         self._streaming_sessions: set[str] = set()
+        self._suppress_action_success_reply_sessions: set[str] = set()
         self._ignored_dialog_publications: set[tuple[str, int]] = set()
         self.get_logger().info(
             "session_orchestrator_node started; "
@@ -166,6 +167,7 @@ class SessionOrchestratorNode(Node):
 
     def _handle_asr_text(self, msg: String) -> None:
         asr = AsrTextEnvelope.from_json(msg.data)
+        self._ensure_asr_completion_path(asr.session_id)
         self._dispatch_state(SessionEventType.ASR_COMPLETE, session_id=asr.session_id)
         plan = self._orchestrator.plan_dialog(
             session_id=asr.session_id,
@@ -254,7 +256,11 @@ class SessionOrchestratorNode(Node):
 
         spoken_reply = envelope.reply_text or "好的。"
         if envelope.actions:
-            self._pending_spoken_reply[envelope.session_id] = spoken_reply
+            if envelope.session_id in self._streaming_sessions:
+                self._pending_spoken_reply.pop(envelope.session_id, None)
+                self._suppress_action_success_reply_sessions.add(envelope.session_id)
+            else:
+                self._pending_spoken_reply[envelope.session_id] = spoken_reply
             self._tool_call_publisher.publish(
                 String(
                     data=ToolCallEnvelope(
@@ -293,14 +299,34 @@ class SessionOrchestratorNode(Node):
             )
         )
 
+    def _ensure_asr_completion_path(self, session_id: str) -> None:
+        if self._orchestrator.state is AssistantState.LISTENING:
+            self.get_logger().warning(
+                "ASR result arrived while still LISTENING; recovering missing audio segment "
+                f"transition session_id={session_id}"
+            )
+            self._dispatch_state(SessionEventType.END_OF_SPEECH, session_id=session_id)
+
+        if self._orchestrator.state is AssistantState.ENDPOINTING:
+            self._dispatch_state(SessionEventType.START_ASR, session_id=session_id)
+
     def _handle_action_result(self, msg: String) -> None:
         envelope = ActionResultEnvelope.from_json(msg.data)
+        if envelope.source != "session_orchestrator":
+            return
         self._dispatch_state(
             SessionEventType.EXECUTION_COMPLETE if envelope.ok else SessionEventType.EXECUTION_FAILED,
             session_id=envelope.session_id,
         )
+        suppress_success_reply = (
+            envelope.ok
+            and envelope.session_id in self._suppress_action_success_reply_sessions
+        )
+        self._suppress_action_success_reply_sessions.discard(envelope.session_id)
         spoken_reply = self._pending_spoken_reply.pop(envelope.session_id, "")
-        if not spoken_reply:
+        if suppress_success_reply:
+            spoken_reply = ""
+        elif not spoken_reply:
             spoken_reply = "执行失败，请检查设备状态。" if not envelope.ok else "好的。"
         if not envelope.ok:
             spoken_reply = "执行失败，请检查设备状态。"

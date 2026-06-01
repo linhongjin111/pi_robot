@@ -1,5 +1,8 @@
 import math
+import sys
+import types
 
+from pi_voice_terminal.core.envelopes import AssistantStateEnvelope
 from pi_voice_terminal.core.audio import VoiceWindow, collect_voiced_segments
 from pi_voice_terminal.core.state_machine import (
     AssistantState,
@@ -105,6 +108,54 @@ def test_state_machine_can_start_from_idle_when_wake_word_asr_arrives() -> None:
     transition = machine.handle(SessionEvent(SessionEventType.ASR_COMPLETE, session_id="wake-1"))
 
     assert transition.state_to is AssistantState.THINKING
+
+
+def test_wake_listener_idle_state_clears_blocking_runtime_flags() -> None:
+    if "std_msgs" not in sys.modules:
+        std_msgs = types.ModuleType("std_msgs")
+        std_msgs_msg = types.ModuleType("std_msgs.msg")
+        std_msgs_msg.String = type("String", (), {})
+        sys.modules["std_msgs"] = std_msgs
+        sys.modules["std_msgs.msg"] = std_msgs_msg
+
+    from pi_voice_terminal.nodes.wake_word_node import WakeWordNode
+
+    node = object.__new__(WakeWordNode)
+    node._assistant_state = "SPEAKING"
+    node._assistant_state_changed_at = 1.0
+    node._handoff_blocked_until = 99.0
+    node._playback_active = True
+    node._playback_suppressed_until = 99.0
+    node._noise_suppressed_until = 99.0
+    reset_calls = []
+
+    def record_reset() -> None:
+        reset_calls.append("reset")
+
+    node._reset_detectors = record_reset
+
+    node._handle_assistant_state(
+        type(
+            "Msg",
+            (),
+            {
+                "data": AssistantStateEnvelope(
+                    session_id=None,
+                    state_from="SPEAKING",
+                    state_to="IDLE",
+                    reason="playback_complete",
+                    created_at_ms=123,
+                ).to_json()
+            },
+        )()
+    )
+
+    assert node._assistant_state == "IDLE"
+    assert node._handoff_blocked_until == 0.0
+    assert node._playback_active is False
+    assert node._playback_suppressed_until == 0.0
+    assert node._noise_suppressed_until == 0.0
+    assert len(reset_calls) == 1
 
 
 def _window(rms: float, duration_ms: int = 32, sample_count: int = 512) -> VoiceWindow:
