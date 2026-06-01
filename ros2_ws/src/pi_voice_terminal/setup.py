@@ -43,6 +43,7 @@ setup(
             "tool_hub_node = pi_voice_terminal.nodes.tool_hub_node:main",
             "focus_sensor_node = pi_voice_terminal.nodes.focus_sensor_node:main",
             "focus_guardian_node = pi_voice_terminal.nodes.focus_guardian_node:main",
+            "vision_tracking_node = pi_voice_terminal.nodes.vision_tracking_node:main",
             "mqtt_bridge_node = pi_voice_terminal.nodes.mqtt_bridge_node:main",
             "serial_rpc_bridge_node = pi_voice_terminal.nodes.serial_rpc_bridge_node:main",
             "audio_io_node = pi_voice_terminal.nodes.audio_io_node:main",

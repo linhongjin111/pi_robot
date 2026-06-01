@@ -43,10 +43,10 @@ _DEFAULT_RUNTIME_NODE_SPECS = (
         class_name="ToolHubNode",
     ),
     RuntimeNodeSpec(
-        node_name="focus_sensor_node",
-        executable="focus_sensor_node",
-        module="pi_voice_terminal.nodes.focus_sensor_node",
-        class_name="FocusSensorNode",
+        node_name="vision_tracking_node",
+        executable="vision_tracking_node",
+        module="pi_voice_terminal.nodes.vision_tracking_node",
+        class_name="VisionTrackingNode",
     ),
     RuntimeNodeSpec(
         node_name="focus_guardian_node",
