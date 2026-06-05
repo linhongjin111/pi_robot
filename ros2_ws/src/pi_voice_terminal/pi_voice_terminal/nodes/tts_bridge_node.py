@@ -1106,6 +1106,8 @@ class TtsBridgeNode(Node):
                     text_chars=len(request.text),
                     sample_rate_hz=sample_rate_hz,
                     chunk_sequence=chunk_sequence,
+                    conversation_id=request.conversation_id,
+                    turn_index=request.turn_index,
                 ).to_json()
             )
         )

@@ -39,6 +39,17 @@ def _normalize_led_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _normalize_face_expression_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    from .face_expression import normalize_face_expression
+
+    normalized = dict(arguments)
+    expression = normalized.get("expression")
+    canonical = normalize_face_expression(expression)
+    if canonical is not None:
+        normalized["expression"] = canonical
+    return normalized
+
+
 class CapabilityValidationError(ValueError):
     pass
 
@@ -320,6 +331,49 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 arguments_normalizer=_normalize_led_arguments,
             ),
             CapabilityDefinition(
+                name="set_face_expression",
+                description=(
+                    "Set the robot face expression on the front I2C OLED display for a short "
+                    "duration. Use this to show semantic emotions such as happy, sad, surprised, "
+                    "or thinking; normal listening and speaking expressions are automatic."
+                ),
+                input_schema=_object_schema(
+                    properties={
+                        "expression": {
+                            "type": "string",
+                            "enum": [
+                                "neutral",
+                                "listening",
+                                "thinking",
+                                "speaking",
+                                "happy",
+                                "sad",
+                                "surprised",
+                                "error",
+                            ],
+                            "description": "Face expression to show on the OLED display.",
+                        },
+                        "duration_ms": {
+                            "type": "integer",
+                            "minimum": 200,
+                            "maximum": 10000,
+                            "default": 2000,
+                            "description": "How long to keep the expression before automatic state control resumes.",
+                        },
+                    },
+                    required=["expression"],
+                ),
+                execution_mode="local_sync",
+                timeout_ms=500,
+                idempotent=True,
+                permission_scope="device.display.basic",
+                adapter="face_display",
+                board_constraints=("rpi4_voice_hat",),
+                legacy_action_name="set_face_expression",
+                mcp_name="self.face.set_expression",
+                arguments_normalizer=_normalize_face_expression_arguments,
+            ),
+            CapabilityDefinition(
                 name="servo_wave",
                 description=(
                     "Perform a combined servo gesture: shake left/right and nod up/down. "
@@ -349,7 +403,7 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 name="servo_shake",
                 description=(
                     "Shake the servo left and right like a head shake. Use this for 摇头, "
-                    "左右摆动, or no-style answers."
+                    "or 左右摆动."
                 ),
                 input_schema=_object_schema(
                     properties={
@@ -375,7 +429,7 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 name="servo_nod",
                 description=(
                     "Nod the servo up and down like a head nod. Use this for 点头, 上下摆动, "
-                    "or yes-style answers."
+                    "or explicit nodding requests."
                 ),
                 input_schema=_object_schema(
                     properties={

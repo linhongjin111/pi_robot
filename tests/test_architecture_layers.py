@@ -27,6 +27,7 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "query_status",
         "set_volume",
         "set_led",
+        "set_face_expression",
         "servo_wave",
         "servo_shake",
         "servo_nod",
@@ -42,6 +43,7 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "self.get_device_status",
         "self.audio_speaker.set_volume",
         "self.light.set_color",
+        "self.face.set_expression",
         "self.servo.wave",
         "self.servo.shake",
         "self.servo.nod",
@@ -57,6 +59,7 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "query_status",
         "set_volume",
         "set_led",
+        "set_face_expression",
         "servo_wave",
         "servo_shake",
         "servo_nod",
@@ -68,6 +71,11 @@ def test_default_capability_registry_remains_single_source_for_tools() -> None:
         "stop_focus_session",
         "query_focus_status",
     ]
+    tool_descriptions = "\n".join(
+        str(tool["function"].get("description", "")) for tool in registry.list_function_tools()
+    )
+    assert "yes-style" not in tool_descriptions
+    assert "no-style" not in tool_descriptions
 
     capability, normalized_arguments = registry.normalize_mcp_arguments(
         "self.audio_speaker.set_volume",
@@ -406,6 +414,33 @@ def test_llm_router_reports_fallback_reason_when_it_drops_to_local_intent() -> N
     assert result.fallback_reason == ConnectorErrorCode.UNAVAILABLE.value
     assert result.error_code == ConnectorErrorCode.UNAVAILABLE.value
     assert [action.name for action in result.reply.actions] == ["set_led"]
+
+
+def test_llm_router_does_not_turn_tool_only_response_into_hao_de() -> None:
+    class ToolOnlyConnector:
+        connector_name = "primary"
+        supports_streaming = True
+
+        def send_chat(self, **kwargs):
+            del kwargs
+            return OpenClawChatResult(
+                run_id="run-tool-only",
+                session_key="assistant:s1",
+                reply_text="",
+                actions=[SkillAction(name="servo_nod", arguments={"count": 1})],
+            )
+
+        def stream_chat(self, **kwargs):
+            del kwargs
+            return iter(())
+
+    router = LLMRouter(ToolOnlyConnector(), retry_attempts=1)
+
+    selection = router.select_route("你喜欢吃苹果吗", session_id="s1")
+    result = router.complete_dialog(session_id="s1", selection=selection, timeout_ms=1000)
+
+    assert result.reply.reply_text == ""
+    assert result.reply.actions == [SkillAction(name="servo_nod", arguments={"count": 1})]
 
 
 def test_session_orchestrator_returns_empty_reply_plan_for_blank_text() -> None:

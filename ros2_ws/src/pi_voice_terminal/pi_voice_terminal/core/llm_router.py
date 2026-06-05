@@ -278,6 +278,8 @@ class LLMRouter:
                     message=selection.gateway_request.message or selection.clean_text,
                     timeout_ms=timeout_ms,
                     idle_after_content_ms=selection.gateway_request.idle_after_content_ms,
+                    context_messages=selection.gateway_request.context_messages,
+                    allow_tools=selection.gateway_request.allow_tools,
                 )
                 self._record_success(connector.connector_name)
                 return result, attempt
@@ -326,6 +328,8 @@ class LLMRouter:
                     message=selection.gateway_request.message or selection.clean_text,
                     timeout_ms=timeout_ms,
                     idle_after_content_ms=selection.gateway_request.idle_after_content_ms,
+                    context_messages=selection.gateway_request.context_messages,
+                    allow_tools=selection.gateway_request.allow_tools,
                 ):
                     stream_started = True
                     if event.kind == "final":
@@ -408,7 +412,7 @@ class LLMRouter:
         provider_name: str,
         attempt_count: int,
     ) -> LlmDialogResult:
-        spoken_reply = sanitize_spoken_reply_text(result.reply_text) or "好的。"
+        spoken_reply = sanitize_spoken_reply_text(result.reply_text)
         return LlmDialogResult(
             route_type=route_type,
             reply=DialogReply(

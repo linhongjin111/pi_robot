@@ -32,6 +32,7 @@ def test_initialize_and_list_tools_match_device_shape() -> None:
         "self.get_device_status",
         "self.audio_speaker.set_volume",
         "self.light.set_color",
+        "self.face.set_expression",
         "self.servo.wave",
         "self.servo.shake",
         "self.servo.nod",
@@ -63,6 +64,24 @@ def test_tools_call_accepts_legacy_volume_alias_for_compatibility() -> None:
 
     assert result.ok is True
     assert executor.actions == [SkillAction(name="set_volume", arguments={"level": 35})]
+
+
+def test_tools_call_executes_face_expression_action() -> None:
+    executor = FakeExecutor()
+    server = DeviceMcpServer(executor)
+
+    result = server.call_tool(
+        "self.face.set_expression",
+        {"expression": "happy", "duration_ms": 1500},
+    )
+
+    assert result.ok is True
+    assert executor.actions == [
+        SkillAction(
+            name="set_face_expression",
+            arguments={"expression": "happy", "duration_ms": 1500},
+        )
+    ]
 
 
 def test_execute_skill_action_reuses_tool_mapping_when_available() -> None:

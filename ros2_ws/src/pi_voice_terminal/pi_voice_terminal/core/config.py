@@ -27,6 +27,16 @@ def _read_int_env(name: str, default: int) -> int:
         return default
 
 
+def _read_int_env_auto(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw, 0)
+    except ValueError:
+        return default
+
+
 def _read_bool_env(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None:
@@ -141,12 +151,22 @@ class EndpointConfig:
     vad_rms_threshold: int
     vad_preroll_ms: int
     vad_postroll_ms: int
+    vad_min_voice_ms: int
+    vad_min_voice_ratio: float
     volume_control_name: str
     led_red_gpio_pin: int
     led_green_gpio_pin: int
     led_blue_gpio_pin: int
     led_default_color: str
     led_active_high: bool
+    face_display_enabled: bool
+    face_display_driver: str
+    face_display_i2c_bus: int
+    face_display_i2c_address: int
+    face_display_width: int
+    face_display_height: int
+    face_display_brightness: int
+    face_display_fps: int
     focus_enabled: bool
     focus_default_minutes: int
     focus_pomodoro_minutes: int
@@ -220,6 +240,13 @@ class EndpointConfig:
     wake_word_ack_text: str
     wake_word_ack_audio_path: str
     barge_in_enabled: bool
+    continuous_conversation_enabled: bool
+    continuous_followup_timeout_seconds: int
+    continuous_max_turns: int
+    continuous_max_seconds: int
+    continuous_no_speech_limit: int
+    continuous_end_phrases: tuple[str, ...]
+    llm_history_max_turns: int
 
     @classmethod
     def from_env(cls) -> "EndpointConfig":
@@ -318,7 +345,7 @@ class EndpointConfig:
             or "qwen3-asr-flash",
             qwen_asr_prompt=os.environ.get(
                 "QWEN_ASR_PROMPT",
-                "这是树莓派语音助手的短中文控制指令，常见词包括：你好小派、打开绿色的灯、打开红色的灯、打开蓝色的灯、开始专注、停止专注。",
+                "这是树莓派语音助手的短中文对话和设备控制指令。请按实际听到的内容转写，不要补全未听清的专注或番茄钟指令。常见词包括：你好小派、打开绿色的灯、打开红色的灯、打开蓝色的灯。",
             ).strip(),
             qwen_asr_timeout_s=max(1.0, _read_float_env("QWEN_ASR_TIMEOUT_SECONDS", 45.0)),
             grok2api_base_url=legacy_provider_url,
@@ -420,6 +447,11 @@ class EndpointConfig:
             vad_rms_threshold=_read_int_env("VAD_RMS_THRESHOLD", 450),
             vad_preroll_ms=_read_int_env("VAD_PREROLL_MS", 160),
             vad_postroll_ms=_read_int_env("VAD_POSTROLL_MS", 240),
+            vad_min_voice_ms=max(0, _read_int_env("ASSISTANT_VAD_MIN_VOICE_MS", 300)),
+            vad_min_voice_ratio=max(
+                0.0,
+                min(1.0, _read_float_env("ASSISTANT_VAD_MIN_VOICE_RATIO", 0.12)),
+            ),
             volume_control_name=os.environ.get("ASSISTANT_VOLUME_CONTROL", "Master"),
             led_red_gpio_pin=_read_int_env(
                 "ASSISTANT_LED_RED_GPIO_PIN",
@@ -429,6 +461,20 @@ class EndpointConfig:
             led_blue_gpio_pin=_read_int_env("ASSISTANT_LED_BLUE_GPIO_PIN", 27),
             led_default_color=led_default_color,
             led_active_high=_read_bool_env("ASSISTANT_LED_ACTIVE_HIGH", True),
+            face_display_enabled=_read_bool_env("ASSISTANT_FACE_DISPLAY_ENABLED", False),
+            face_display_driver=os.environ.get("ASSISTANT_FACE_DISPLAY_DRIVER", "ssd1306")
+            .strip()
+            .lower()
+            or "ssd1306",
+            face_display_i2c_bus=max(0, _read_int_env("ASSISTANT_FACE_DISPLAY_I2C_BUS", 1)),
+            face_display_i2c_address=_read_int_env_auto("ASSISTANT_FACE_DISPLAY_I2C_ADDRESS", 0x3C),
+            face_display_width=max(32, _read_int_env("ASSISTANT_FACE_DISPLAY_WIDTH", 128)),
+            face_display_height=max(16, _read_int_env("ASSISTANT_FACE_DISPLAY_HEIGHT", 64)),
+            face_display_brightness=max(
+                0,
+                min(255, _read_int_env("ASSISTANT_FACE_DISPLAY_BRIGHTNESS", 64)),
+            ),
+            face_display_fps=max(1, min(30, _read_int_env("ASSISTANT_FACE_DISPLAY_FPS", 12))),
             focus_enabled=_read_bool_env("ASSISTANT_FOCUS_ENABLED", True),
             focus_default_minutes=max(1, _read_int_env("ASSISTANT_FOCUS_DEFAULT_MINUTES", 45)),
             focus_pomodoro_minutes=max(1, _read_int_env("ASSISTANT_FOCUS_POMODORO_MINUTES", 25)),
@@ -610,6 +656,29 @@ class EndpointConfig:
             or "我在，请讲",
             wake_word_ack_audio_path=os.environ.get("ASSISTANT_WAKE_ACK_AUDIO_PATH", "").strip(),
             barge_in_enabled=_read_bool_env("ASSISTANT_BARGE_IN_ENABLED", True),
+            continuous_conversation_enabled=_read_bool_env(
+                "ASSISTANT_CONTINUOUS_CONVERSATION_ENABLED",
+                True,
+            ),
+            continuous_followup_timeout_seconds=max(
+                1,
+                _read_int_env("ASSISTANT_CONTINUOUS_FOLLOWUP_TIMEOUT_SECONDS", 6),
+            ),
+            continuous_max_turns=max(
+                1,
+                _read_int_env("ASSISTANT_CONTINUOUS_MAX_TURNS", 8),
+            ),
+            continuous_max_seconds=max(
+                10,
+                _read_int_env("ASSISTANT_CONTINUOUS_MAX_SECONDS", 180),
+            ),
+            continuous_no_speech_limit=max(
+                1,
+                _read_int_env("ASSISTANT_CONTINUOUS_NO_SPEECH_LIMIT", 2),
+            ),
+            continuous_end_phrases=_read_csv_env("ASSISTANT_CONTINUOUS_END_PHRASES")
+            or ("先这样", "不用了", "结束对话", "不聊了", "再见", "拜拜", "可以了", "没事了"),
+            llm_history_max_turns=max(0, _read_int_env("ASSISTANT_LLM_HISTORY_MAX_TURNS", 6)),
         )
 
     @property

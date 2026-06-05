@@ -52,6 +52,26 @@ def test_local_intent_starts_custom_focus_session() -> None:
     ]
 
 
+def test_local_intent_starts_pomodoro_focus_session() -> None:
+    match = LocalIntentFastPath().match("开始 25 分钟番茄钟", session_id="s1")
+
+    assert match is not None
+    assert match.dialog.actions == [
+        SkillAction(
+            name="start_focus_session",
+            arguments={"duration_minutes": 25, "mode": "pomodoro"},
+        )
+    ]
+
+
+def test_local_intent_does_not_treat_learning_as_focus_command() -> None:
+    matcher = LocalIntentFastPath()
+
+    assert matcher.match("开始学习线性代数", session_id="s1") is None
+    assert matcher.match("我要自习一会儿", session_id="s1") is None
+    assert matcher.match("停止学习这个话题", session_id="s1") is None
+
+
 def test_local_intent_focus_status_is_not_captured_by_device_status() -> None:
     match = LocalIntentFastPath().match("专注状态怎么样", session_id="s1")
 

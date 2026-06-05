@@ -29,7 +29,7 @@ def test_state_machine_happy_path_without_actions() -> None:
     assert dialog.payload["actions"] == 0
 
 
-def test_state_machine_goes_through_execution_when_actions_exist() -> None:
+def test_state_machine_speaks_while_actions_execute() -> None:
     machine = SessionStateMachine()
     machine.handle(SessionEvent(SessionEventType.START_LISTENING, session_id="s1"))
     machine.handle(SessionEvent(SessionEventType.END_OF_SPEECH, session_id="s1"))
@@ -48,7 +48,7 @@ def test_state_machine_goes_through_execution_when_actions_exist() -> None:
         )
     )
 
-    assert dialog.state_to is AssistantState.EXECUTING
+    assert dialog.state_to is AssistantState.SPEAKING
     finished = machine.handle(SessionEvent(SessionEventType.EXECUTION_COMPLETE, session_id="s1"))
     assert finished.state_to is AssistantState.SPEAKING
 
@@ -63,6 +63,28 @@ def test_thinking_timeout_falls_back_to_speaking() -> None:
     timeout = machine.handle(SessionEvent(SessionEventType.TIMEOUT, session_id="s1"))
     assert timeout.state_to is AssistantState.SPEAKING
     assert "fallback_reply" in timeout.payload
+
+
+def test_state_machine_can_continue_from_speaking_to_followup_listening() -> None:
+    machine = SessionStateMachine()
+    machine.handle(SessionEvent(SessionEventType.START_LISTENING, session_id="s1"))
+    machine.handle(SessionEvent(SessionEventType.END_OF_SPEECH, session_id="s1"))
+    machine.handle(SessionEvent(SessionEventType.START_ASR, session_id="s1"))
+    machine.handle(SessionEvent(SessionEventType.ASR_COMPLETE, session_id="s1"))
+    machine.handle(
+        SessionEvent(
+            SessionEventType.DIALOG_READY,
+            session_id="s1",
+            payload=DialogReply(reply_text="你好", session_id="s1"),
+        )
+    )
+
+    followup = machine.handle(
+        SessionEvent(SessionEventType.START_FOLLOWUP_LISTENING, session_id="s2")
+    )
+
+    assert followup.state_to is AssistantState.LISTENING
+    assert followup.session_id == "s2"
 
 
 def test_supported_skill_validation_and_dry_run_execution() -> None:

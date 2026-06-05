@@ -54,6 +54,8 @@ class LlmRouterNode(Node):
             gateway_request=OpenClawChatRequest(
                 message=request.gateway_message or request.text,
                 idle_after_content_ms=request.idle_after_content_ms,
+                context_messages=request.context_messages,
+                allow_tools=request.allow_tools,
             ),
         )
         if request.route_type == "llm_stream":
@@ -70,13 +72,13 @@ class LlmRouterNode(Node):
         started = monotonic()
         try:
             result = self._router.complete_dialog(
-                session_id=request.session_id,
+                session_id=request.conversation_id or request.session_id,
                 selection=selection,
                 timeout_ms=self._config.openclaw_chat_timeout_ms,
             )
             envelope = DialogReplyEnvelope(
                 session_id=request.session_id,
-                reply_text=result.reply.reply_text or "好的。",
+                reply_text=result.reply.reply_text,
                 created_at_ms=now_ms(),
                 session_started_at_ms=request.session_started_at_ms,
                 latency_ms=int((monotonic() - started) * 1000),
@@ -88,6 +90,8 @@ class LlmRouterNode(Node):
                 provider=result.provider_name,
                 fallback_reason=result.fallback_reason,
                 error_code=result.error_code,
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
         except Exception as exc:
             envelope = DialogReplyEnvelope(
@@ -97,6 +101,8 @@ class LlmRouterNode(Node):
                 session_started_at_ms=request.session_started_at_ms,
                 latency_ms=int((monotonic() - started) * 1000),
                 error=str(exc),
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
         self._dialog_reply_publisher.publish(String(data=envelope.to_json()))
 
@@ -112,7 +118,7 @@ class LlmRouterNode(Node):
         final_envelope: DialogReplyEnvelope | None = None
         try:
             for event in self._router.stream_dialog(
-                session_id=request.session_id,
+                session_id=request.conversation_id or request.session_id,
                 selection=selection,
                 timeout_ms=self._config.openclaw_chat_timeout_ms,
             ):
@@ -129,6 +135,8 @@ class LlmRouterNode(Node):
                                     chunk_index=chunk_index,
                                     is_final_chunk=False,
                                     run_id=event.run_id,
+                                    conversation_id=request.conversation_id,
+                                    turn_index=request.turn_index,
                                 ).to_json()
                             )
                         )
@@ -146,12 +154,14 @@ class LlmRouterNode(Node):
                                     chunk_index=chunk_index,
                                     is_final_chunk=False,
                                     run_id=event.run_id,
+                                    conversation_id=request.conversation_id,
+                                    turn_index=request.turn_index,
                                 ).to_json()
                             )
                         )
                     final_envelope = DialogReplyEnvelope(
                         session_id=request.session_id,
-                        reply_text=sanitize_spoken_reply_text(event.result.reply_text) or "好的。",
+                        reply_text=sanitize_spoken_reply_text(event.result.reply_text),
                         created_at_ms=now_ms(),
                         session_started_at_ms=request.session_started_at_ms,
                         latency_ms=int((monotonic() - started) * 1000),
@@ -170,6 +180,8 @@ class LlmRouterNode(Node):
                             if isinstance(event.payload.get("fallback_reason"), str)
                             else None
                         ),
+                        conversation_id=request.conversation_id,
+                        turn_index=request.turn_index,
                     )
             if final_envelope is None:
                 raise RuntimeError("OpenClaw stream ended without final result")
@@ -181,6 +193,8 @@ class LlmRouterNode(Node):
                 session_started_at_ms=request.session_started_at_ms,
                 latency_ms=int((monotonic() - started) * 1000),
                 error=str(exc),
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
         self._dialog_reply_publisher.publish(String(data=final_envelope.to_json()))
 

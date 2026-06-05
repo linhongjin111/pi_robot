@@ -1,0 +1,17 @@
+[Unit]
+Description=Pi Voice Terminal Docker Compose stack
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/linalk/pi-voice-terminal
+ExecStart=/usr/bin/docker compose up -d --no-build --remove-orphans ros2_app whisper_local piper_local
+ExecStop=/usr/bin/docker compose stop
+RemainAfterExit=yes
+TimeoutStartSec=180
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

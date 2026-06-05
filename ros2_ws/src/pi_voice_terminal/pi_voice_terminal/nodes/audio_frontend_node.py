@@ -99,6 +99,12 @@ class AudioFrontendNode(Node):
             1,
             self._config.wake_word_trailing_silence_ms // self._config.vad_frame_ms,
         )
+        self._min_voiced_windows = max(
+            1,
+            (self._config.vad_min_voice_ms + self._config.vad_frame_ms - 1)
+            // self._config.vad_frame_ms,
+        )
+        self._min_voice_ratio = max(0.0, min(1.0, self._config.vad_min_voice_ratio))
         self._audio_frontend = AudioFrontendProcessor(
             sample_rate_hz=self._config.audio_sample_rate_hz,
             frame_ms=self._config.vad_frame_ms,
@@ -118,7 +124,8 @@ class AudioFrontendNode(Node):
             "audio_frontend_node started; "
             f"asr_provider={self._config.asr_provider} "
             f"whisper={self._config.whisper_base_url} "
-            f"vad_engine={self._active_vad_engine}"
+            f"vad_engine={self._active_vad_engine} "
+            f"min_voice_ms={self._config.vad_min_voice_ms}"
         )
 
     def destroy_node(self) -> bool:
@@ -153,6 +160,9 @@ class AudioFrontendNode(Node):
 
             prebuffer_pcm = self._load_wake_seed_pcm(request.prebuffer_source_file or "")
             capture_timeout_s = (
+                self._config.continuous_followup_timeout_seconds
+                if request.trigger == "continuous_followup"
+                else
                 self._config.wake_word_followup_timeout_seconds
                 if "wake_word" in request.trigger
                 else self._config.audio_capture_seconds
@@ -170,11 +180,15 @@ class AudioFrontendNode(Node):
                 file_path=str(audio_path),
                 session_started_at_ms=request.session_started_at_ms,
                 duration_ms=duration_ms,
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
             self._publish_audio_segment(
                 session_id=request.session_id,
                 file_path=str(audio_path),
                 session_started_at_ms=request.session_started_at_ms,
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
             self._publish_asr_text(
                 session_id=request.session_id,
@@ -185,6 +199,8 @@ class AudioFrontendNode(Node):
                 language=result_language,
                 trigger=request.trigger,
                 error=error,
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
         except Exception as exc:
             self.get_logger().error(
@@ -199,6 +215,8 @@ class AudioFrontendNode(Node):
                 language=request.language,
                 trigger=request.trigger,
                 error=str(exc),
+                conversation_id=request.conversation_id,
+                turn_index=request.turn_index,
             )
         finally:
             self._session_lock.release()
@@ -230,15 +248,33 @@ class AudioFrontendNode(Node):
                         session_started_at_ms=request.session_started_at_ms,
                         is_final_chunk=True,
                         audio_path=self._config.wake_word_ack_audio_path or None,
+                        conversation_id=request.conversation_id,
+                        turn_index=request.turn_index,
                     ).to_json()
                 )
             )
-            waiter.wait(timeout=min(4.0, max(0.6, len(spoken_text) * 0.18)))
+            if not waiter.wait(timeout=self._wake_ack_playback_timeout_s(spoken_text)):
+                self.get_logger().warning(
+                    f"wake acknowledgement playback wait timed out session_id={request.session_id}"
+                )
+            sleep(0.25)
         finally:
             with self._playback_waiters_lock:
                 current = self._playback_waiters.get(request.session_id)
                 if current is waiter:
                     self._playback_waiters.pop(request.session_id, None)
+
+    def _wake_ack_playback_timeout_s(self, spoken_text: str) -> float:
+        audio_path = self._config.wake_word_ack_audio_path
+        if audio_path:
+            try:
+                with wave.open(str(Path(audio_path)), "rb") as reader:
+                    frames = max(0, reader.getnframes())
+                    rate = max(1, reader.getframerate())
+                    return min(8.0, max(2.0, (frames / rate) + 1.5))
+            except Exception:
+                pass
+        return min(8.0, max(2.5, len(spoken_text) * 0.45 + 1.5))
 
     def _interrupt_playback(self) -> None:
         if not self._interrupt_playback_client.wait_for_service(timeout_sec=0.2):
@@ -320,7 +356,10 @@ class AudioFrontendNode(Node):
                     trailing_silence += 1
 
                 if len(current) >= max_segment_windows:
-                    if voiced_windows >= 2:
+                    if self._voice_segment_is_acceptable(
+                        voiced_windows=voiced_windows,
+                        total_windows=len(current),
+                    ):
                         return b"".join(current)
                     current = []
                     prebuffer.clear()
@@ -329,16 +368,19 @@ class AudioFrontendNode(Node):
                     continue
 
                 if trailing_silence > self._trailing_silence_windows:
-                    if voiced_windows < 2:
+                    keep_count = max(
+                        0,
+                        len(current) - (trailing_silence - self._trailing_silence_windows),
+                    )
+                    if not self._voice_segment_is_acceptable(
+                        voiced_windows=voiced_windows,
+                        total_windows=keep_count,
+                    ):
                         current = []
                         prebuffer.clear()
                         voiced_windows = 0
                         trailing_silence = 0
                         continue
-                    keep_count = max(
-                        0,
-                        len(current) - (trailing_silence - self._trailing_silence_windows),
-                    )
                     return b"".join(current[:keep_count])
             else:
                 prebuffer.append(processed_window)
@@ -350,6 +392,13 @@ class AudioFrontendNode(Node):
                     trailing_silence = 0
 
         return None
+
+    def _voice_segment_is_acceptable(self, *, voiced_windows: int, total_windows: int) -> bool:
+        if voiced_windows < self._min_voiced_windows:
+            return False
+        if total_windows <= 0:
+            return False
+        return (voiced_windows / total_windows) >= self._min_voice_ratio
 
     def _capture_live_audio_with_asr(
         self,
@@ -593,6 +642,8 @@ class AudioFrontendNode(Node):
         file_path: str,
         session_started_at_ms: int,
         duration_ms: int,
+        conversation_id: str | None,
+        turn_index: int,
     ) -> None:
         self._audio_capture_publisher.publish(
             String(
@@ -604,6 +655,8 @@ class AudioFrontendNode(Node):
                     duration_ms=duration_ms,
                     sample_rate_hz=self._config.audio_sample_rate_hz,
                     channels=self._config.audio_channels,
+                    conversation_id=conversation_id,
+                    turn_index=turn_index,
                 ).to_json()
             )
         )
@@ -614,6 +667,8 @@ class AudioFrontendNode(Node):
         session_id: str,
         file_path: str,
         session_started_at_ms: int,
+        conversation_id: str | None,
+        turn_index: int,
     ) -> None:
         self._audio_segment_publisher.publish(
             String(
@@ -624,6 +679,8 @@ class AudioFrontendNode(Node):
                     session_started_at_ms=session_started_at_ms,
                     language="auto",
                     sample_rate_hz=self._config.audio_sample_rate_hz,
+                    conversation_id=conversation_id,
+                    turn_index=turn_index,
                 ).to_json()
             )
         )
@@ -639,6 +696,8 @@ class AudioFrontendNode(Node):
         language: str | None,
         trigger: str,
         error: str | None = None,
+        conversation_id: str | None = None,
+        turn_index: int = 1,
     ) -> None:
         self._asr_publisher.publish(
             String(
@@ -653,6 +712,8 @@ class AudioFrontendNode(Node):
                     error=error,
                     trigger=trigger,
                     wake_phrase=self._config.wake_word_phrase if "wake_word" in trigger else None,
+                    conversation_id=conversation_id,
+                    turn_index=turn_index,
                 ).to_json()
             )
         )

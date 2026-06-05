@@ -367,7 +367,7 @@ class LocalIntentFastPath:
         return ""
 
     def _extract_focus_action(self, text: str) -> tuple[str, dict[str, object], str] | None:
-        mentions_focus = any(token in text for token in ("专注", "番茄钟", "学习", "自习"))
+        mentions_focus = any(token in text for token in ("专注", "番茄钟"))
         if not mentions_focus:
             return None
 

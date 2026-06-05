@@ -48,6 +48,8 @@ class ChatConnector(Protocol):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> OpenClawChatResult: ...
 
     def stream_chat(
@@ -57,6 +59,8 @@ class ChatConnector(Protocol):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> Iterator[OpenClawStreamEvent]: ...
 
 

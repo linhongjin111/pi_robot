@@ -54,7 +54,10 @@ class McpConnector(ChatConnector):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> OpenClawChatResult:
+        del context_messages, allow_tools
         try:
             self._ensure_initialized(timeout_ms=timeout_ms)
             request_id = uuid4().hex
@@ -90,12 +93,16 @@ class McpConnector(ChatConnector):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> Iterator[OpenClawStreamEvent]:
         result = self.send_chat(
             session_key=session_key,
             message=message,
             timeout_ms=timeout_ms,
             idle_after_content_ms=idle_after_content_ms,
+            context_messages=context_messages,
+            allow_tools=allow_tools,
         )
         yield build_final_stream_event(result)
 

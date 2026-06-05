@@ -78,6 +78,8 @@ class OpenClawChatResult:
 class OpenClawChatRequest:
     message: str
     idle_after_content_ms: int
+    context_messages: list[dict[str, str]] = field(default_factory=list)
+    allow_tools: bool = True
 
 
 @dataclass(frozen=True)
@@ -146,8 +148,15 @@ _DEFAULT_ASSISTANT_PROMPT = (
     "不要输出思考过程，不要输出 Markdown。"
     "当回复表达同意、肯定、鼓励或认可时，优先配合 servo_nod 点头；"
     "当回复表达不同意、拒绝、否定或提醒不要这样做时，优先配合 servo_shake 摇头；"
-    "当回复表达开心、欢迎、打招呼或活泼互动时，可配合 servo_wave 摆动。"
-    "只有在动作确实能增强陪伴感或表达态度时才调用工具，不要为每句话强行动作。"
+    "如果要表达态度，比如喜欢或不喜欢，可以回答内容，同时可配合点头或摇头，但不能只说正在点头或正在摇头。"
+    "ASR 内容过短或只有小派、你好、在吗这类呼叫语时，应回复我在，你说，不要调用工具。"
+    "工具动作是辅助表达，不是回答本身；回答必须先满足用户问题。"
+    "如果调用了工具，仍然必须在文字回答中完整回答用户问题；tool_calls 只表示附加动作，不等于已经回答。"
+    "不要用好的替代回答；除非用户只是在要求执行明确设备动作，否则必须正面回答用户问了什么。"
+    "回答用户问题时，不能把 reply_text/content 写成好的、可以、收到、已完成、正在点头、正在摇头这类执行确认。"
+    "只要用户问的是天气、知识、喜好、闲聊或建议，reply_text 必须给出自然回答，不能只说好的、已完成、正在点头或正在摇头。"
+    "只有用户单纯要求控制设备时，reply_text 才可以是简短的执行确认。"
+    "如果用户问实时天气而你没有天气工具或实时位置数据，应直接说明无法获取实时天气，并请用户提供城市或查看天气应用；不要调用舵机动作来代替回答。"
 )
 
 
@@ -452,9 +461,19 @@ def build_openclaw_chat_request(user_text: str) -> OpenClawChatRequest:
             "这是一个情感陪伴机器人，请尽量让动作配合回复语气和态度："
             "同意、肯定、鼓励、认可时使用 servo_nod；"
             "不同意、拒绝、否定、提醒不要这样做时使用 servo_shake；"
-            "开心、欢迎、打招呼、活泼互动时可使用 servo_wave。"
+            "如果要表达态度，比如喜欢或不喜欢，可以回答内容，同时可配合点头或摇头，但不能只说正在点头或正在摇头。"
+            "ASR 内容过短或只有小派、你好、在吗这类呼叫语时，只输出 reply_text 为我在，你说，actions 必须为空数组。"
+            "工具动作是辅助表达，不是回答本身；reply_text 必须先满足用户问题。"
+            "如果调用了工具，仍然必须在 reply_text 中完整回答用户问题；actions 只表示附加动作，不等于已经回答。"
+            "不要用好的替代回答；除非用户只是在要求执行明确设备动作，否则必须正面回答用户问了什么。"
+            "回答用户问题时，不能把 reply_text 写成好的、可以、收到、已完成、正在点头、正在摇头这类执行确认。"
+            "只要用户问的是天气、知识、喜好、闲聊或建议，reply_text 必须给出自然回答，不能只说好的、已完成、正在点头或正在摇头。"
+            "只有用户单纯要求控制设备时，reply_text 才可以是简短的执行确认。"
+            "如果用户问实时天气而你没有天气工具或实时位置数据，应直接说明无法获取实时天气，并请用户提供城市或查看天气应用；actions 必须为空数组。"
             "如果用户请求可以映射到本地技能，请只输出一个 JSON 对象，格式为 "
-            '{"reply_text":"好的，已帮你打开灯。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
+            '{"reply_text":"我喜欢苹果，清甜又脆。","actions":[{"name":"servo_nod","arguments":{"count":2}}]}。'
+            "如果用户单纯要求打开绿灯，才输出 "
+            '{"reply_text":"绿灯已经打开。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
             "可用技能只有 set_led、servo_wave、servo_shake、servo_nod、start_tracking、stop_tracking、query_status、set_volume。"
             "servo_shake 表示左右摇头；servo_nod 表示上下点头；servo_wave 表示组合摆动。"
             "start_tracking 表示摄像头和云台开始看着用户，arguments 可为 {\"target_label\":\"person\"} 或 {\"target_label\":\"face\"}；stop_tracking 的 arguments 必须是空对象。"
@@ -1008,6 +1027,8 @@ class OpenClawGatewayClient:
         idempotency_key: str | None = None,
         timeout_ms: int = 30000,
         idle_after_content_ms: int | None = None,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> OpenClawChatResult:
         if self._http_mode:
             return self._send_chat_http(
@@ -1015,6 +1036,8 @@ class OpenClawGatewayClient:
                 message=message,
                 idempotency_key=idempotency_key,
                 timeout_ms=timeout_ms,
+                context_messages=context_messages,
+                allow_tools=allow_tools,
             )
 
         final_result: OpenClawChatResult | None = None
@@ -1024,6 +1047,8 @@ class OpenClawGatewayClient:
             idempotency_key=idempotency_key,
             timeout_ms=timeout_ms,
             idle_after_content_ms=idle_after_content_ms,
+            context_messages=context_messages,
+            allow_tools=allow_tools,
         ):
             if event.kind == "final" and event.result is not None:
                 final_result = event.result
@@ -1040,6 +1065,8 @@ class OpenClawGatewayClient:
         idempotency_key: str | None = None,
         timeout_ms: int = 30000,
         idle_after_content_ms: int | None = None,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> Iterator[OpenClawStreamEvent]:
         if self._http_mode:
             yield from self._stream_chat_http(
@@ -1048,6 +1075,8 @@ class OpenClawGatewayClient:
                 idempotency_key=idempotency_key,
                 timeout_ms=timeout_ms,
                 idle_after_content_ms=idle_after_content_ms,
+                context_messages=context_messages,
+                allow_tools=allow_tools,
             )
             return
 
@@ -1298,13 +1327,20 @@ class OpenClawGatewayClient:
         message: str,
         idempotency_key: str | None,
         timeout_ms: int,
+        context_messages: list[dict[str, str]] | None,
+        allow_tools: bool,
     ) -> OpenClawChatResult:
         requested_run_id = idempotency_key or uuid4().hex
         try:
             response = self._http_client.post(  # type: ignore[union-attr]
                 "/v1/chat/completions",
                 headers=self._build_http_headers(),
-                json=self._build_http_chat_payload(message=message, stream=False),
+                json=self._build_http_chat_payload(
+                    message=message,
+                    stream=False,
+                    context_messages=context_messages,
+                    allow_tools=allow_tools,
+                ),
                 timeout=max(1.0, timeout_ms / 1000),
             )
             self._raise_for_http_status(response)
@@ -1344,6 +1380,8 @@ class OpenClawGatewayClient:
         idempotency_key: str | None,
         timeout_ms: int,
         idle_after_content_ms: int | None,
+        context_messages: list[dict[str, str]] | None,
+        allow_tools: bool,
     ) -> Iterator[OpenClawStreamEvent]:
         requested_run_id = idempotency_key or uuid4().hex
         observed_run_id = requested_run_id
@@ -1363,7 +1401,12 @@ class OpenClawGatewayClient:
                 "POST",
                 "/v1/chat/completions",
                 headers=self._build_http_headers(),
-                json=self._build_http_chat_payload(message=message, stream=True),
+                json=self._build_http_chat_payload(
+                    message=message,
+                    stream=True,
+                    context_messages=context_messages,
+                    allow_tools=allow_tools,
+                ),
                 timeout=httpx.Timeout(
                     connect=min(self._timeout_s, effective_timeout_s),
                     read=max(effective_timeout_s, effective_idle_after_content_s + 1.0),
@@ -1546,21 +1589,38 @@ class OpenClawGatewayClient:
             "Content-Type": "application/json",
         }
 
-    def _build_http_chat_payload(self, *, message: str, stream: bool) -> dict[str, Any]:
+    def _build_http_chat_payload(
+        self,
+        *,
+        message: str,
+        stream: bool,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
+    ) -> dict[str, Any]:
+        should_use_context = bool(context_messages) and not _requires_json_output_response(message)
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": _DEFAULT_ASSISTANT_PROMPT},
+        ]
+        if should_use_context:
+            messages.extend(
+                {
+                    "role": item["role"],
+                    "content": item["content"],
+                }
+                for item in context_messages or []
+                if item.get("role") in {"user", "assistant"} and item.get("content")
+            )
+        messages.append({"role": "user", "content": message})
         payload: dict[str, Any] = {
             "model": self._grok2api_model,
-            "messages": [
-                # Use the widely supported system role for OpenAI-compatible HTTP backends.
-                {"role": "system", "content": _DEFAULT_ASSISTANT_PROMPT},
-                {"role": "user", "content": message},
-            ],
+            "messages": messages,
             "stream": stream,
         }
         if self._grok2api_reasoning_effort:
             payload["reasoning_effort"] = self._grok2api_reasoning_effort
         if _requires_json_output_response(message):
             payload["response_format"] = {"type": "json_object"}
-        if self._function_tools:
+        if allow_tools and self._function_tools:
             payload["tools"] = [
                 json.loads(json.dumps(tool, ensure_ascii=False)) for tool in self._function_tools
             ]

@@ -20,6 +20,7 @@ class AssistantState(str, Enum):
 
 class SessionEventType(str, Enum):
     START_LISTENING = "START_LISTENING"
+    START_FOLLOWUP_LISTENING = "START_FOLLOWUP_LISTENING"
     END_OF_SPEECH = "END_OF_SPEECH"
     START_ASR = "START_ASR"
     ASR_COMPLETE = "ASR_COMPLETE"
@@ -75,6 +76,14 @@ class SessionStateMachine:
             new_session_id = event.session_id or uuid4().hex
             return self._transition(AssistantState.LISTENING, new_session_id, "start_listening")
 
+        if self._state == AssistantState.SPEAKING and event.kind == SessionEventType.START_FOLLOWUP_LISTENING:
+            new_session_id = event.session_id or uuid4().hex
+            return self._transition(
+                AssistantState.LISTENING,
+                new_session_id,
+                "start_followup_listening",
+            )
+
         self._ensure_session(event)
 
         if self._state == AssistantState.LISTENING and event.kind == SessionEventType.END_OF_SPEECH:
@@ -93,9 +102,8 @@ class SessionStateMachine:
             dialog = event.payload
             if not isinstance(dialog, DialogReply):
                 raise ValueError("DIALOG_READY payload must be a DialogReply")
-            next_state = AssistantState.EXECUTING if dialog.actions else AssistantState.SPEAKING
             return self._transition(
-                next_state,
+                AssistantState.SPEAKING,
                 self._session_id,
                 "dialog_ready",
                 {"reply_text": dialog.reply_text, "actions": len(dialog.actions)},
@@ -109,10 +117,10 @@ class SessionStateMachine:
                 {"fallback_reply": "网络暂时不可用，请稍后再试。"},
             )
 
-        if self._state == AssistantState.EXECUTING and event.kind == SessionEventType.EXECUTION_COMPLETE:
+        if self._state == AssistantState.SPEAKING and event.kind == SessionEventType.EXECUTION_COMPLETE:
             return self._transition(AssistantState.SPEAKING, self._session_id, "execution_complete")
 
-        if self._state == AssistantState.EXECUTING and event.kind == SessionEventType.EXECUTION_FAILED:
+        if self._state == AssistantState.SPEAKING and event.kind == SessionEventType.EXECUTION_FAILED:
             return self._transition(
                 AssistantState.SPEAKING,
                 self._session_id,

@@ -19,6 +19,8 @@ class OpenAIHttpConnector(ChatConnector):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> OpenClawChatResult:
         try:
             return self._client.send_chat(
@@ -26,6 +28,8 @@ class OpenAIHttpConnector(ChatConnector):
                 message=message,
                 timeout_ms=timeout_ms,
                 idle_after_content_ms=idle_after_content_ms,
+                context_messages=context_messages,
+                allow_tools=allow_tools,
             )
         except Exception as exc:
             raise self._translate_error(exc) from exc
@@ -37,6 +41,8 @@ class OpenAIHttpConnector(ChatConnector):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> Iterator[OpenClawStreamEvent]:
         try:
             yield from self._client.stream_chat(
@@ -44,6 +50,8 @@ class OpenAIHttpConnector(ChatConnector):
                 message=message,
                 timeout_ms=timeout_ms,
                 idle_after_content_ms=idle_after_content_ms,
+                context_messages=context_messages,
+                allow_tools=allow_tools,
             )
         except Exception as exc:
             raise self._translate_error(exc) from exc

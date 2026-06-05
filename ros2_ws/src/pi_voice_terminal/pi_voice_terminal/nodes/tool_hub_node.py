@@ -8,6 +8,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from ._ros import Node, rclpy, require_rclpy
+from ..adapters.face_display_command_adapter import FaceDisplayCommandAdapter
 from ..adapters.focus_adapter import FocusCommandAdapter
 from ..adapters.servo_adapter import TrackingServoAdapter
 from ..adapters.system_adapter import SystemControlAdapter
@@ -16,6 +17,7 @@ from ..core.bridge_service import AssistantChatBridgeService
 from ..core.capability_registry import default_capability_registry
 from ..core.envelopes import (
     ActionResultEnvelope,
+    DisplayCommandEnvelope,
     FocusCommandEnvelope,
     FocusStateEnvelope,
     TrackingCommandEnvelope,
@@ -28,6 +30,7 @@ from ..core.tool_hub import ToolHub
 from ..protocols.factory import build_remote_provider_connectors
 from ..core.topics import (
     ASSISTANT_ACTION_RESULT_TOPIC,
+    ASSISTANT_DISPLAY_COMMAND_TOPIC,
     ASSISTANT_FOCUS_COMMAND_TOPIC,
     ASSISTANT_FOCUS_STATE_TOPIC,
     ASSISTANT_MCP_REQUEST_TOPIC,
@@ -50,8 +53,12 @@ class ToolHubNode(Node):
         self._tracking_command_publisher = self.create_publisher(
             String, ASSISTANT_TRACKING_COMMAND_TOPIC, 10
         )
+        self._display_command_publisher = self.create_publisher(
+            String, ASSISTANT_DISPLAY_COMMAND_TOPIC, 10
+        )
         self._focus_adapter = FocusCommandAdapter(self._publish_focus_command)
         self._servo_adapter = TrackingServoAdapter(self._publish_tracking_command)
+        self._face_display_adapter = FaceDisplayCommandAdapter(self._publish_display_command)
         self._tool_hub = ToolHub(
             registry=default_capability_registry(),
             board_profile=Rpi4VoiceHatBoardProfile(
@@ -70,6 +77,7 @@ class ToolHubNode(Node):
                     self._config.led_blue_gpio_pin,
                     self._config.led_active_high,
                 ),
+                "face_display": self._face_display_adapter,
                 "servo": self._servo_adapter,
                 "focus": self._focus_adapter,
             },
@@ -120,7 +128,10 @@ class ToolHubNode(Node):
         ok = True
         for action in request.parsed_actions():
             try:
-                receipt = self._tool_hub.execute_skill_action(action)
+                receipt = self._tool_hub.execute_skill_action(
+                    action,
+                    session_id=request.session_id,
+                )
                 receipts.append(receipt.to_dict())
             except Exception as exc:
                 ok = False
@@ -152,6 +163,9 @@ class ToolHubNode(Node):
 
     def _publish_tracking_command(self, command: TrackingCommandEnvelope) -> None:
         self._tracking_command_publisher.publish(String(data=command.to_json()))
+
+    def _publish_display_command(self, command: DisplayCommandEnvelope) -> None:
+        self._display_command_publisher.publish(String(data=command.to_json()))
 
     def _handle_focus_state(self, msg: String) -> None:
         envelope = FocusStateEnvelope.from_json(msg.data)

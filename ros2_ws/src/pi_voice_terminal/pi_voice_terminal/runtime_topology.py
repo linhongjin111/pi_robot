@@ -43,6 +43,12 @@ _DEFAULT_RUNTIME_NODE_SPECS = (
         class_name="ToolHubNode",
     ),
     RuntimeNodeSpec(
+        node_name="expression_display_node",
+        executable="expression_display_node",
+        module="pi_voice_terminal.nodes.expression_display_node",
+        class_name="ExpressionDisplayNode",
+    ),
+    RuntimeNodeSpec(
         node_name="vision_tracking_node",
         executable="vision_tracking_node",
         module="pi_voice_terminal.nodes.vision_tracking_node",

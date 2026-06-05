@@ -6,6 +6,7 @@ from time import time
 from typing import Any
 
 from .contracts import DialogReply, SkillAction, SkillReceipt
+from .conversation import sanitize_context_messages
 
 
 def now_ms() -> int:
@@ -60,6 +61,8 @@ class AudioCaptureEnvelope(JsonEnvelope):
     duration_ms: int
     sample_rate_hz: int = 16000
     channels: int = 1
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "AudioCaptureEnvelope":
@@ -77,6 +80,8 @@ class CaptureRequestEnvelope(JsonEnvelope):
     prebuffer_source_file: str | None = None
     interrupt_playback: bool = False
     wake_ack_text: str | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "CaptureRequestEnvelope":
@@ -92,6 +97,8 @@ class AudioSegmentEnvelope(JsonEnvelope):
     session_started_at_ms: int
     language: str = "auto"
     sample_rate_hz: int = 16000
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "AudioSegmentEnvelope":
@@ -111,6 +118,8 @@ class AsrTextEnvelope(JsonEnvelope):
     error: str | None = None
     trigger: str = "manual"
     wake_phrase: str | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "AsrTextEnvelope":
@@ -129,11 +138,29 @@ class DialogRequestEnvelope(JsonEnvelope):
     idle_after_content_ms: int
     trigger: str = "manual"
     language: str | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
+    context_messages: list[dict[str, str]] = field(default_factory=list)
+    allow_tools: bool = True
 
     @classmethod
     def from_json(cls, raw: str) -> "DialogRequestEnvelope":
         data = json.loads(raw)
-        return cls(**data)
+        return cls(
+            session_id=data["session_id"],
+            text=str(data.get("text", "")),
+            created_at_ms=int(data["created_at_ms"]),
+            session_started_at_ms=int(data["session_started_at_ms"]),
+            route_type=str(data.get("route_type", "")),
+            gateway_message=str(data.get("gateway_message", "")),
+            idle_after_content_ms=int(data.get("idle_after_content_ms", 0)),
+            trigger=str(data.get("trigger", "manual")),
+            language=data.get("language"),
+            conversation_id=data.get("conversation_id"),
+            turn_index=int(data.get("turn_index", 1)),
+            context_messages=sanitize_context_messages(data.get("context_messages")),
+            allow_tools=bool(data.get("allow_tools", True)),
+        )
 
 
 @dataclass(frozen=True)
@@ -145,6 +172,8 @@ class DialogChunkEnvelope(JsonEnvelope):
     chunk_index: int
     is_final_chunk: bool = False
     run_id: str | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "DialogChunkEnvelope":
@@ -165,6 +194,8 @@ class DialogReplyEnvelope(JsonEnvelope):
     fallback_reason: str | None = None
     error: str | None = None
     error_code: str | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "DialogReplyEnvelope":
@@ -182,6 +213,8 @@ class DialogReplyEnvelope(JsonEnvelope):
             fallback_reason=data.get("fallback_reason"),
             error=data.get("error"),
             error_code=data.get("error_code"),
+            conversation_id=data.get("conversation_id"),
+            turn_index=int(data.get("turn_index", 1)),
         )
 
     def to_dialog_reply(self) -> DialogReply:
@@ -247,6 +280,28 @@ class ActionResultEnvelope(JsonEnvelope):
 
 
 @dataclass(frozen=True)
+class DisplayCommandEnvelope(JsonEnvelope):
+    session_id: str
+    expression: str
+    created_at_ms: int
+    duration_ms: int = 2000
+    source: str = "tool_hub"
+    reason: str | None = None
+
+    @classmethod
+    def from_json(cls, raw: str) -> "DisplayCommandEnvelope":
+        data = json.loads(raw)
+        return cls(
+            session_id=str(data.get("session_id", "")),
+            expression=str(data.get("expression", "")),
+            created_at_ms=int(data.get("created_at_ms", 0)),
+            duration_ms=int(data.get("duration_ms", 2000)),
+            source=str(data.get("source", "tool_hub")),
+            reason=str(data.get("reason")) if isinstance(data.get("reason"), str) else None,
+        )
+
+
+@dataclass(frozen=True)
 class TtsRequestEnvelope(JsonEnvelope):
     session_id: str
     text: str
@@ -255,6 +310,8 @@ class TtsRequestEnvelope(JsonEnvelope):
     voice: str | None = None
     is_final_chunk: bool = True
     audio_path: str | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "TtsRequestEnvelope":
@@ -275,6 +332,8 @@ class PlaybackStateEnvelope(JsonEnvelope):
     text_chars: int = 0
     sample_rate_hz: int | None = None
     chunk_sequence: int | None = None
+    conversation_id: str | None = None
+    turn_index: int = 1
 
     @classmethod
     def from_json(cls, raw: str) -> "PlaybackStateEnvelope":
@@ -295,6 +354,8 @@ class PlaybackStateEnvelope(JsonEnvelope):
             chunk_sequence=(
                 int(data["chunk_sequence"]) if data.get("chunk_sequence") is not None else None
             ),
+            conversation_id=data.get("conversation_id"),
+            turn_index=int(data.get("turn_index", 1)),
         )
 
 

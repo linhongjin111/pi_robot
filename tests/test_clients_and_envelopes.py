@@ -63,6 +63,7 @@ def test_runtime_envelopes_round_trip_with_streaming_fields() -> None:
         idle_after_content_ms=600,
         trigger="wake_word_inline",
         language="zh",
+        allow_tools=False,
     )
     assert DialogRequestEnvelope.from_json(dialog_request.to_json()) == dialog_request
 
@@ -569,6 +570,45 @@ def test_stream_chat_uses_grok2api_sse_when_configured(monkeypatch) -> None:
     assert fake_client.calls[0]["json"]["stream"] is True
 
 
+def test_stream_chat_tool_call_without_content_does_not_invent_hao_de(monkeypatch) -> None:
+    class FakeResponse:
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
+            self.status_code = 200
+            self.is_success = True
+            self.text = ""
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+        def iter_lines(self):
+            yield from self._lines
+
+    class FakeHttpClient:
+        def stream(self, method: str, path: str, *, headers: dict[str, str], json: dict[str, object], timeout):
+            del method, path, headers, json, timeout
+            return FakeResponse(
+                [
+                    'data: {"id":"chatcmpl-tool-only","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"servo_nod","arguments":"{\\"count\\":1}"}}]},"finish_reason":null}]}',
+                    "data: [DONE]",
+                ]
+            )
+
+    monkeypatch.setattr(clients_module.httpx, "Client", lambda *args, **kwargs: FakeHttpClient())
+
+    client = OpenClawGatewayClient("http://127.0.0.1:8000", token="api-key")
+    events = list(client.stream_chat(session_key="assistant:s1", message="你喜欢苹果吗", timeout_ms=1000))
+
+    assert [event.kind for event in events] == ["tool_action", "final"]
+    assert events[-1].result is not None
+    assert events[-1].result.reply_text == ""
+    assert [action.name for action in events[-1].result.actions] == ["servo_nod"]
+    assert events[-1].result.actions[0].arguments == {"count": 1}
+
+
 def test_grok2api_reasoning_effort_is_optional_env_override(monkeypatch) -> None:
     monkeypatch.setenv("GROK2API_REASONING_EFFORT", "low")
 
@@ -594,6 +634,32 @@ def test_grok2api_uses_json_output_for_local_action_planner() -> None:
     payload = client._build_http_chat_payload(message=request.message, stream=False)
 
     assert payload["response_format"] == {"type": "json_object"}
+
+
+def test_grok2api_omits_tools_when_tool_call_followup_disables_tools() -> None:
+    client = OpenClawGatewayClient(
+        "http://127.0.0.1:8000",
+        token="api-key",
+        function_tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "servo_nod",
+                    "description": "点头",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ],
+    )
+
+    payload = client._build_http_chat_payload(
+        message="工具已经执行，请给最终回答。",
+        stream=False,
+        allow_tools=False,
+    )
+
+    assert "tools" not in payload
+    assert "tool_choice" not in payload
 
 
 def test_whisper_transcribe_file_normalizes_traditional_chinese(monkeypatch, tmp_path: Path) -> None:

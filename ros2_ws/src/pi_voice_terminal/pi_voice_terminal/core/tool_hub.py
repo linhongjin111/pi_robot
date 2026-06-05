@@ -97,6 +97,7 @@ class ToolHub:
         actor: str = "local",
         granted_scopes: set[str] | None = None,
         idempotency_key: str | None = None,
+        session_id: str | None = None,
     ) -> SkillReceipt:
         capability, normalized_arguments = self._registry.normalize_legacy_action_arguments(
             action.name,
@@ -108,6 +109,7 @@ class ToolHub:
             actor=actor,
             granted_scopes=granted_scopes,
             idempotency_key=idempotency_key,
+            session_id=session_id,
         )
 
     def execute_capability(
@@ -118,6 +120,7 @@ class ToolHub:
         actor: str = "local",
         granted_scopes: set[str] | None = None,
         idempotency_key: str | None = None,
+        session_id: str | None = None,
     ) -> SkillReceipt:
         capability, normalized_arguments = self._registry.normalize_capability_arguments(
             capability_name,
@@ -141,6 +144,7 @@ class ToolHub:
                 capability=capability,
                 binding=binding,
                 arguments=normalized_arguments,
+                context={"session_id": session_id or ""},
             )
             receipt = SkillReceipt(
                 ok=True,
@@ -224,12 +228,14 @@ class ToolHub:
         capability: CapabilityDefinition,
         binding: CapabilityBinding,
         arguments: dict[str, Any],
+        context: dict[str, str] | None = None,
     ) -> str:
         future = self._executor.submit(
             self._dispatch,
             capability=capability,
             binding=binding,
             arguments=arguments,
+            context=context or {},
         )
         try:
             return future.result(timeout=max(0.001, capability.timeout_ms / 1000))
@@ -252,6 +258,7 @@ class ToolHub:
         capability: CapabilityDefinition,
         binding: CapabilityBinding,
         arguments: dict[str, Any],
+        context: dict[str, str] | None = None,
     ) -> str:
         adapter = self._adapters.get(binding.adapter_name)
         if adapter is None:
@@ -284,6 +291,13 @@ class ToolHub:
                 f"GPIO{binding.config.get('red_pin')}/"
                 f"GPIO{binding.config.get('green_pin')}/"
                 f"GPIO{binding.config.get('blue_pin')}"
+            )
+
+        if capability.name == "set_face_expression":
+            return adapter.set_expression(
+                str(arguments["expression"]),
+                duration_ms=int(arguments.get("duration_ms", 2000)),
+                session_id=(context or {}).get("session_id", ""),
             )
 
         if capability.name == "servo_wave":

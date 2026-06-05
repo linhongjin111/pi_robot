@@ -39,6 +39,11 @@ class Rpi4VoiceHatBoardProfile(BoardProfile):
                     },
                 ),
                 CapabilityBinding(
+                    capability_name="set_face_expression",
+                    adapter_name="face_display",
+                    config={},
+                ),
+                CapabilityBinding(
                     capability_name="servo_wave",
                     adapter_name="servo",
                     config={},

@@ -23,7 +23,10 @@ class OpenClawWsConnector(ChatConnector):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> OpenClawChatResult:
+        del context_messages, allow_tools
         try:
             return self._client.send_chat(
                 session_key=session_key,
@@ -41,7 +44,10 @@ class OpenClawWsConnector(ChatConnector):
         message: str,
         timeout_ms: int,
         idle_after_content_ms: int,
+        context_messages: list[dict[str, str]] | None = None,
+        allow_tools: bool = True,
     ) -> Iterator[OpenClawStreamEvent]:
+        del context_messages, allow_tools
         try:
             yield from self._client.stream_chat(
                 session_key=session_key,

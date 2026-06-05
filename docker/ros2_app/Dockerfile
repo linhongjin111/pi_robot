@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
     git \
+    i2c-tools \
     libasound2-dev \
     portaudio19-dev \
     python3-opencv \
@@ -31,6 +32,7 @@ RUN PIP_DEFAULT_TIMEOUT=180 python3 -m pip install --retries 5 --no-cache-dir --
     pypinyin \
     sentencepiece \
     sherpa-onnx \
+    smbus2 \
     webrtcvad-wheels \
     websockets
 
