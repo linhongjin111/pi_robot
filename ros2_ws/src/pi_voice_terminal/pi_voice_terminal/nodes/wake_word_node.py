@@ -4,7 +4,7 @@ import subprocess
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from typing import BinaryIO
 from uuid import uuid4
@@ -21,7 +21,13 @@ from ..core.audio import (
 from ..core.audio_frontend import AudioFrontendProcessor
 from ..core.clients import WhisperHttpClient
 from ..core.config import EndpointConfig
-from ..core.envelopes import AssistantStateEnvelope, AsrTextEnvelope, PlaybackStateEnvelope, now_ms
+from ..core.envelopes import (
+    AssistantStateEnvelope,
+    AsrTextEnvelope,
+    PlaybackStateEnvelope,
+    TtsRequestEnvelope,
+    now_ms,
+)
 from ..core.kws import TemplateWakeWordEngine, bootstrap_wake_word_templates
 from ..core.kws_sherpa import SherpaOnnxWakeWordDetector, resolve_sherpa_wake_assets
 from ..core.live_asr import finalize_timeout_seconds
@@ -34,6 +40,16 @@ from ..core.topics import (
 )
 from ..core.vad import VadFactoryConfig, build_voice_activity_detector
 from ..core.wake_word import classify_wake_text, looks_like_non_speech_text
+
+
+ACTIVE_PLAYBACK_STATES = {
+    "synthesized",
+    "tts_task_started",
+    "tts_first_audio",
+    "playing",
+    "chunk_playing",
+}
+TERMINAL_PLAYBACK_STATES = {"completed", "failed", "interrupted"}
 
 
 @dataclass(frozen=True)
@@ -96,6 +112,10 @@ class WakeWordNode(Node):
         self._handoff_blocked_until = 0.0
         self._playback_active = False
         self._playback_suppressed_until = 0.0
+        self._playback_lock = Lock()
+        self._pending_tts_requests = 0
+        self._pending_tts_deadline = 0.0
+        self._playback_started = False
         self._noise_suppressed_until = 0.0
         self._source_window_bytes = self._compute_source_window_bytes()
         self._processed_window_bytes = self._compute_processed_window_bytes()
@@ -356,28 +376,77 @@ class WakeWordNode(Node):
     def _handle_playback_state(self, msg: String) -> None:
         envelope = PlaybackStateEnvelope.from_json(msg.data)
         now = monotonic()
-        if envelope.state in {"synthesized", "playing"}:
-            self._playback_active = True
-            self._playback_suppressed_until = max(
-                self._playback_suppressed_until,
-                now + (self._config.wake_word_playback_suppress_ms / 1000),
-            )
+        state = envelope.state.strip().lower()
+        if state in ACTIVE_PLAYBACK_STATES:
+            with self._playback_lock:
+                self._playback_active = True
+                self._playback_started = True
+                self._pending_tts_deadline = max(
+                    self._pending_tts_deadline,
+                    now + self._active_playback_hold_seconds(envelope.text_chars),
+                )
+                self._extend_playback_suppression(now)
             return
 
-        if envelope.state in {"completed", "failed", "interrupted"}:
-            self._playback_active = False
-            self._playback_suppressed_until = max(
-                self._playback_suppressed_until,
-                now + (self._config.wake_word_playback_suppress_ms / 1000),
-            )
+        if state in TERMINAL_PLAYBACK_STATES:
+            with self._playback_lock:
+                if self._pending_tts_requests > 0:
+                    self._pending_tts_requests -= 1
+                self._playback_active = self._pending_tts_requests > 0
+                if self._pending_tts_requests <= 0:
+                    self._pending_tts_requests = 0
+                    self._pending_tts_deadline = 0.0
+                    self._playback_started = False
+                else:
+                    self._playback_started = False
+                    self._pending_tts_deadline = now + self._pending_tts_hold_seconds()
+                self._extend_playback_suppression(now)
 
     def _handle_tts_request(self, msg: String) -> None:
-        del msg
-        self._playback_active = True
+        try:
+            TtsRequestEnvelope.from_json(msg.data)
+        except Exception:
+            return
+        with self._playback_lock:
+            self._pending_tts_requests += 1
+            self._playback_active = True
+            self._pending_tts_deadline = max(
+                self._pending_tts_deadline,
+                monotonic() + self._pending_tts_hold_seconds(),
+            )
+            self._extend_playback_suppression(monotonic())
+
+    def _pending_tts_hold_seconds(self) -> float:
+        return max(2.5, (self._config.wake_word_playback_suppress_ms / 1000) + 1.0)
+
+    def _active_playback_hold_seconds(self, text_chars: int) -> float:
+        estimated_seconds = max(0, text_chars) * 0.5 + 4.0
+        return max(8.0, min(90.0, estimated_seconds))
+
+    def _idle_pending_tts_hold_seconds(self) -> float:
+        return self._pending_tts_hold_seconds()
+
+    def _extend_playback_suppression(self, now: float) -> None:
         self._playback_suppressed_until = max(
             self._playback_suppressed_until,
-            monotonic() + (self._config.wake_word_playback_suppress_ms / 1000),
+            now + (self._config.wake_word_playback_suppress_ms / 1000),
         )
+
+    def _expire_stale_playback_gate(self, now: float) -> None:
+        with self._playback_lock:
+            if (
+                self._pending_tts_requests > 0
+                and self._pending_tts_deadline > 0
+                and now > self._pending_tts_deadline
+            ):
+                self.get_logger().warning(
+                    "forcing wake playback gate recovery from stale pending TTS "
+                    f"count={self._pending_tts_requests}"
+                )
+                self._pending_tts_requests = 0
+                self._pending_tts_deadline = 0.0
+                self._playback_started = False
+                self._playback_active = False
 
     def _handle_assistant_state(self, msg: String) -> None:
         try:
@@ -388,20 +457,26 @@ class WakeWordNode(Node):
         self._assistant_state_changed_at = monotonic()
         if self._assistant_state == "IDLE":
             self._handoff_blocked_until = 0.0
-            self._playback_active = False
-            self._playback_suppressed_until = 0.0
             self._noise_suppressed_until = 0.0
+            with self._playback_lock:
+                if self._pending_tts_requests > 0 and not self._playback_started:
+                    self._pending_tts_deadline = min(
+                        self._pending_tts_deadline or float("inf"),
+                        monotonic() + self._idle_pending_tts_hold_seconds(),
+                    )
             self._reset_detectors()
             return
         if self._capture_blocked():
             self._reset_detectors()
 
     def _capture_blocked(self) -> bool:
-        if monotonic() < self._handoff_blocked_until:
+        now = monotonic()
+        self._expire_stale_playback_gate(now)
+        if now < self._handoff_blocked_until:
             return True
         if (
             self._assistant_state in {"LISTENING", "ENDPOINTING", "ASR_RUNNING", "THINKING"}
-            and monotonic() - self._assistant_state_changed_at
+            and now - self._assistant_state_changed_at
             > self._stale_busy_state_recovery_seconds()
         ):
             self.get_logger().warning(
@@ -410,8 +485,6 @@ class WakeWordNode(Node):
             self._assistant_state = "IDLE"
             self._assistant_state_changed_at = monotonic()
             self._handoff_blocked_until = 0.0
-            self._playback_active = False
-            self._playback_suppressed_until = 0.0
             self._noise_suppressed_until = 0.0
             self._reset_detectors()
             return False
@@ -433,11 +506,16 @@ class WakeWordNode(Node):
         )
 
     def _wake_detection_suppressed(self) -> bool:
+        now = monotonic()
+        self._expire_stale_playback_gate(now)
+        with self._playback_lock:
+            playback_active = self._playback_active
+            playback_suppressed_until = self._playback_suppressed_until
         return wake_detection_suppressed(
-            playback_active=self._playback_active,
-            playback_suppressed_until=self._playback_suppressed_until,
+            playback_active=playback_active,
+            playback_suppressed_until=playback_suppressed_until,
             noise_suppressed_until=self._noise_suppressed_until,
-            now=monotonic(),
+            now=now,
             barge_in_enabled=self._config.barge_in_enabled,
             allow_barge_in=self._config.barge_in_enabled,
         )

@@ -295,8 +295,10 @@ class ToolHub:
 
         if capability.name == "set_face_expression":
             return adapter.set_expression(
-                str(arguments["expression"]),
+                str(arguments.get("expression", "")),
                 duration_ms=int(arguments.get("duration_ms", 2000)),
+                mode=str(arguments.get("mode", "preset")),
+                face=arguments.get("face") if isinstance(arguments.get("face"), dict) else None,
                 session_id=(context or {}).get("session_id", ""),
             )
 
@@ -310,7 +312,7 @@ class ToolHub:
             return adapter.nod(int(arguments["count"]))
 
         if capability.name == "start_tracking":
-            return adapter.start_tracking(str(arguments.get("target_label", "person")))
+            return adapter.start_tracking(str(arguments.get("target_label", "face")))
 
         if capability.name == "stop_tracking":
             return adapter.stop_tracking()

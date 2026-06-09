@@ -17,7 +17,7 @@ from ..core.envelopes import (
     TtsRequestEnvelope,
     now_ms,
 )
-from ..core.focus import FocusLogWriter, FocusRules, FocusSession, FocusState
+from ..core.focus import FocusLogWriter, FocusRules, FocusSession, FocusSessionStats, FocusState
 from ..core.tracking import FocusTrackingMonitor, FocusTrackingRules
 from ..core.topics import (
     ASSISTANT_FOCUS_COMMAND_TOPIC,
@@ -228,7 +228,7 @@ class FocusGuardianNode(Node):
         self._tracking_monitor.reset()
         self._set_led("blue")
         self._speak(summary)
-        self._emit_event("stopped" if stopped else "finished", "info", summary)
+        self._emit_event("stopped" if stopped else "finished", "info", summary, stats=stats)
         self._publish_state()
         self._set_led(None)
         self._session = None
@@ -253,8 +253,11 @@ class FocusGuardianNode(Node):
         message: str,
         *,
         snapshot_path: str | None = None,
+        stats: FocusSessionStats | None = None,
     ) -> None:
         focus_session_id = self._session.focus_session_id if self._session is not None else ""
+        if stats is not None:
+            focus_session_id = stats.focus_session_id
         self._event_publisher.publish(
             String(
                 data=FocusEventEnvelope(
@@ -264,6 +267,14 @@ class FocusGuardianNode(Node):
                     message=message,
                     created_at_ms=now_ms(),
                     snapshot_path=snapshot_path,
+                    score=stats.score if stats is not None else None,
+                    started_at_ms=stats.started_at_ms if stats is not None else None,
+                    ended_at_ms=stats.ended_at_ms if stats is not None else None,
+                    target_minutes=stats.target_minutes if stats is not None else 0,
+                    effective_seconds=stats.effective_seconds if stats is not None else 0,
+                    away_count=stats.away_count if stats is not None else 0,
+                    unstable_count=stats.unstable_count if stats is not None else 0,
+                    phone_missing_count=stats.phone_missing_count if stats is not None else 0,
                 ).to_json()
             )
         )

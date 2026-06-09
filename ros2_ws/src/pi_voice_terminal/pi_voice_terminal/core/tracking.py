@@ -32,6 +32,64 @@ class DetectionBox:
         return max(0.0, (self.xmax - self.xmin) * (self.ymax - self.ymin))
 
 
+class SmoothedDetectionTracker:
+    def __init__(
+        self,
+        *,
+        history_size: int = 5,
+        hold_frames: int = 3,
+        max_center_jump: float = 0.35,
+    ) -> None:
+        self._history_size = max(1, int(history_size))
+        self._hold_frames = max(0, int(hold_frames))
+        self._max_center_jump = max(0.0, float(max_center_jump))
+        self._history: list[DetectionBox] = []
+        self._missed_frames = 0
+
+    def reset(self) -> None:
+        self._history.clear()
+        self._missed_frames = 0
+
+    def update(self, detection: DetectionBox | None) -> DetectionBox | None:
+        if detection is None:
+            self._missed_frames += 1
+            if self._history and self._missed_frames <= self._hold_frames:
+                return self._weighted_average(self._history)
+            self.reset()
+            return None
+
+        self._missed_frames = 0
+        if self._history and self._is_large_jump(detection, self._history[-1]):
+            self._history = [detection]
+            return detection
+
+        self._history.append(detection)
+        if len(self._history) > self._history_size:
+            self._history = self._history[-self._history_size :]
+        return self._weighted_average(self._history)
+
+    def _is_large_jump(self, detection: DetectionBox, previous: DetectionBox) -> bool:
+        center_jump = max(
+            abs(detection.center_x - previous.center_x),
+            abs(detection.center_y - previous.center_y),
+        )
+        return center_jump > self._max_center_jump
+
+    @staticmethod
+    def _weighted_average(detections: list[DetectionBox]) -> DetectionBox:
+        total_weight = sum(max(0.01, item.score) for item in detections)
+        if total_weight <= 0:
+            return detections[-1]
+        return DetectionBox(
+            label=detections[-1].label,
+            score=max(item.score for item in detections),
+            xmin=sum(item.xmin * max(0.01, item.score) for item in detections) / total_weight,
+            ymin=sum(item.ymin * max(0.01, item.score) for item in detections) / total_weight,
+            xmax=sum(item.xmax * max(0.01, item.score) for item in detections) / total_weight,
+            ymax=sum(item.ymax * max(0.01, item.score) for item in detections) / total_weight,
+        )
+
+
 def parse_tflite_detection_outputs(
     outputs: list[object],
     *,

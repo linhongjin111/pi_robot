@@ -1,6 +1,7 @@
 import math
 import sys
 import types
+from threading import Lock
 
 from pi_voice_terminal.core.envelopes import AssistantStateEnvelope
 from pi_voice_terminal.core.audio import VoiceWindow, collect_voiced_segments
@@ -110,7 +111,7 @@ def test_state_machine_can_start_from_idle_when_wake_word_asr_arrives() -> None:
     assert transition.state_to is AssistantState.THINKING
 
 
-def test_wake_listener_idle_state_clears_blocking_runtime_flags() -> None:
+def test_wake_listener_idle_state_preserves_playback_gate() -> None:
     if "std_msgs" not in sys.modules:
         std_msgs = types.ModuleType("std_msgs")
         std_msgs_msg = types.ModuleType("std_msgs.msg")
@@ -126,6 +127,10 @@ def test_wake_listener_idle_state_clears_blocking_runtime_flags() -> None:
     node._handoff_blocked_until = 99.0
     node._playback_active = True
     node._playback_suppressed_until = 99.0
+    node._playback_lock = Lock()
+    node._pending_tts_requests = 1
+    node._pending_tts_deadline = 99.0
+    node._playback_started = True
     node._noise_suppressed_until = 99.0
     reset_calls = []
 
@@ -152,8 +157,8 @@ def test_wake_listener_idle_state_clears_blocking_runtime_flags() -> None:
 
     assert node._assistant_state == "IDLE"
     assert node._handoff_blocked_until == 0.0
-    assert node._playback_active is False
-    assert node._playback_suppressed_until == 0.0
+    assert node._playback_active is True
+    assert node._playback_suppressed_until == 99.0
     assert node._noise_suppressed_until == 0.0
     assert len(reset_calls) == 1
 

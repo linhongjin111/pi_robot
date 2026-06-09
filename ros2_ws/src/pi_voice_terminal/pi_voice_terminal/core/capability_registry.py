@@ -40,13 +40,34 @@ def _normalize_led_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_face_expression_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    from .face_expression import normalize_face_expression
+    from .face_expression import normalize_custom_face_spec, normalize_face_expression
 
     normalized = dict(arguments)
+    face_fields = {"eyes", "mouth", "eyebrows", "cheeks", "decoration", "animation"}
+    face = normalized.get("face") if isinstance(normalized.get("face"), dict) else {}
+    face = dict(face)
+    for field_name in face_fields:
+        if field_name in normalized:
+            face[field_name] = normalized.pop(field_name)
+
+    mode = normalized.get("mode")
+    if isinstance(mode, str):
+        normalized["mode"] = mode.strip().lower()
+
     expression = normalized.get("expression")
     canonical = normalize_face_expression(expression)
     if canonical is not None:
         normalized["expression"] = canonical
+
+    if face:
+        custom = normalize_custom_face_spec(face)
+        normalized["face"] = custom.to_dict() if custom is not None else face
+        normalized.setdefault("mode", "custom")
+
+    if normalized.get("mode", "preset") == "preset" and "expression" not in normalized:
+        raise CapabilityValidationError("set_face_expression.arguments.expression is required for preset mode")
+    if normalized.get("mode") == "custom" and "face" not in normalized:
+        raise CapabilityValidationError("set_face_expression.arguments.face is required for custom mode")
     return normalized
 
 
@@ -334,11 +355,16 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                 name="set_face_expression",
                 description=(
                     "Set the robot face expression on the front I2C OLED display for a short "
-                    "duration. Use this to show semantic emotions such as happy, sad, surprised, "
-                    "or thinking; normal listening and speaking expressions are automatic."
+                    "duration. Use preset mode for semantic emotions, or custom mode to compose "
+                    "a safe OLED face from eyes, mouth, eyebrows, cheeks, decoration, and animation."
                 ),
                 input_schema=_object_schema(
                     properties={
+                        "mode": {
+                            "type": "string",
+                            "enum": ["preset", "custom"],
+                            "description": "Use preset for named expressions or custom for a composable OLED face.",
+                        },
                         "expression": {
                             "type": "string",
                             "enum": [
@@ -351,7 +377,50 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                                 "surprised",
                                 "error",
                             ],
-                            "description": "Face expression to show on the OLED display.",
+                            "description": "Preset face expression to show on the OLED display.",
+                        },
+                        "face": {
+                            "type": "object",
+                            "properties": {
+                                "eyes": {
+                                    "type": "string",
+                                    "enum": ["dot", "round", "sleepy", "wink", "heart", "sparkle", "angry"],
+                                    "default": "round",
+                                    "description": "Custom eye style.",
+                                },
+                                "mouth": {
+                                    "type": "string",
+                                    "enum": ["flat", "smile", "omega", "open", "sad", "surprised"],
+                                    "default": "smile",
+                                    "description": "Custom mouth style.",
+                                },
+                                "eyebrows": {
+                                    "type": "string",
+                                    "enum": ["none", "raised", "angry", "worried"],
+                                    "default": "none",
+                                    "description": "Custom eyebrow style.",
+                                },
+                                "cheeks": {
+                                    "type": "boolean",
+                                    "default": False,
+                                    "description": "Whether to draw small cheeks.",
+                                },
+                                "decoration": {
+                                    "type": "string",
+                                    "enum": ["none", "tears", "sweat", "music_note"],
+                                    "default": "none",
+                                    "description": "Optional small face decoration.",
+                                },
+                                "animation": {
+                                    "type": "string",
+                                    "enum": ["none", "blink", "bounce", "talk", "pulse"],
+                                    "default": "none",
+                                    "description": "Safe OLED animation style.",
+                                },
+                            },
+                            "required": [],
+                            "additionalProperties": False,
+                            "description": "Composable custom face spec for mode=custom.",
                         },
                         "duration_ms": {
                             "type": "integer",
@@ -361,7 +430,6 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                             "description": "How long to keep the expression before automatic state control resumes.",
                         },
                     },
-                    required=["expression"],
                 ),
                 execution_mode="local_sync",
                 timeout_ms=500,
@@ -462,8 +530,8 @@ def _build_default_capability_registry() -> CapabilityRegistry:
                         "target_label": {
                             "type": "string",
                             "enum": ["person", "face"],
-                            "default": "person",
-                            "description": "Vision target to track. Use person by default.",
+                            "default": "face",
+                            "description": "Vision target to track. Use face by default.",
                         }
                     }
                 ),

@@ -282,7 +282,7 @@ class LocalIntentFastPath:
         if stop_tracking:
             return "stop_tracking", {}, "好的，已停止看着你。"
         if mentions_tracking:
-            target_label = "face" if "人脸" in text else "person"
+            target_label = "face"
             return (
                 "start_tracking",
                 {"target_label": target_label},

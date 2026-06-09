@@ -1,8 +1,15 @@
-from pi_voice_terminal.adapters.display_adapter import render_face_expression
+import pytest
+
+from pi_voice_terminal.adapters.display_adapter import render_custom_face_expression, render_face_expression
 from pi_voice_terminal.adapters.face_display_command_adapter import FaceDisplayCommandAdapter
 from pi_voice_terminal.boards.rpi4_voice_hat import Rpi4VoiceHatBoardProfile
+from pi_voice_terminal.core.capability_registry import CapabilityValidationError
 from pi_voice_terminal.core.envelopes import DisplayCommandEnvelope
-from pi_voice_terminal.core.face_expression import FaceExpressionRuntime, normalize_face_expression
+from pi_voice_terminal.core.face_expression import (
+    FaceExpressionRuntime,
+    normalize_custom_face_spec,
+    normalize_face_expression,
+)
 from pi_voice_terminal.core.tool_hub import ToolHub
 from pi_voice_terminal.core.capability_registry import default_capability_registry
 from pi_voice_terminal.core.contracts import SkillAction
@@ -67,6 +74,28 @@ def test_listening_expression_is_visually_distinct_and_animated() -> None:
     assert sum(1 for a, b in zip(neutral, listening) if a != b) > 40
 
 
+def test_custom_face_spec_normalizes_and_renders_animated_frame() -> None:
+    spec = normalize_custom_face_spec(
+        {
+            "eyes": "sparkle",
+            "mouth": "omega",
+            "eyebrows": "raised",
+            "cheeks": True,
+            "decoration": "sweat",
+            "animation": "pulse",
+        }
+    )
+
+    assert spec is not None
+    assert spec.eyes == "sparkle"
+    frame = render_custom_face_expression(spec, width=128, height=64, frame_index=2)
+    next_frame = render_custom_face_expression(spec, width=128, height=64, frame_index=14)
+
+    assert len(frame) == 128 * 8
+    assert any(byte != 0 for byte in frame)
+    assert frame != next_frame
+
+
 def test_tool_hub_publishes_face_expression_command() -> None:
     published: list[DisplayCommandEnvelope] = []
 
@@ -122,3 +151,87 @@ def test_tool_hub_publishes_face_expression_command() -> None:
     assert published[0].duration_ms == 1500
 
     hub.close()
+
+
+def test_tool_hub_publishes_custom_face_command() -> None:
+    published: list[DisplayCommandEnvelope] = []
+
+    class FakeSystemAdapter:
+        def query_status_text(self) -> str:
+            return '{"ok":true}'
+
+        def close(self) -> None:
+            return None
+
+    class FakeLedAdapter:
+        def set_color(self, color: str) -> None:
+            del color
+
+        def off(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    class FakeServoAdapter:
+        def close(self) -> None:
+            return None
+
+    class FakeFocusAdapter:
+        def close(self) -> None:
+            return None
+
+    hub = ToolHub(
+        registry=default_capability_registry(),
+        board_profile=Rpi4VoiceHatBoardProfile(),
+        adapters={
+            "system": FakeSystemAdapter(),
+            "gpio": FakeLedAdapter(),
+            "face_display": FaceDisplayCommandAdapter(published.append),
+            "servo": FakeServoAdapter(),
+            "focus": FakeFocusAdapter(),
+        },
+    )
+
+    receipt = hub.execute_skill_action(
+        SkillAction(
+            name="set_face_expression",
+            arguments={
+                "mode": "custom",
+                "face": {
+                    "eyes": "heart",
+                    "mouth": "smile",
+                    "eyebrows": "raised",
+                    "cheeks": True,
+                    "animation": "pulse",
+                },
+                "duration_ms": 2500,
+            },
+        ),
+        session_id="s2",
+    )
+
+    assert receipt.ok is True
+    assert published[0].mode == "custom"
+    assert published[0].expression == ""
+    assert published[0].duration_ms == 2500
+    assert published[0].face == {
+        "eyes": "heart",
+        "mouth": "smile",
+        "eyebrows": "raised",
+        "cheeks": True,
+        "decoration": "none",
+        "animation": "pulse",
+    }
+
+    hub.close()
+
+
+def test_custom_face_command_rejects_unsupported_face_fields() -> None:
+    registry = default_capability_registry()
+
+    with pytest.raises(CapabilityValidationError, match="eyes"):
+        registry.normalize_legacy_action_arguments(
+            "set_face_expression",
+            {"mode": "custom", "face": {"eyes": "triangle"}},
+        )

@@ -43,3 +43,16 @@ def test_interrupted_playback_does_not_extend_suppression_window() -> None:
 
     assert state.playback_active is False
     assert state.playback_suppressed_until == 12.5
+
+
+def test_streaming_tts_start_keeps_wake_detection_suppressed() -> None:
+    state = apply_playback_state(
+        playback_active=False,
+        playback_suppressed_until=0.0,
+        state="tts_task_started",
+        now=20.0,
+        suppress_ms=3000,
+    )
+
+    assert state.playback_active is True
+    assert state.playback_suppressed_until == 23.0

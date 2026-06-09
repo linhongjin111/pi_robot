@@ -22,6 +22,7 @@ class FocusSensorNode(Node):
             height=self._config.focus_camera_height,
             fps=self._config.focus_camera_fps,
             output_dir=f"{self._config.assistant_log_dir}/focus_snapshots",
+            rotate_degrees=self._config.camera_rotate_degrees,
         )
         self._phone_detector = PhoneRoiDetector(
             roi=self._config.focus_phone_roi,

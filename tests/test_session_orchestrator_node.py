@@ -289,6 +289,60 @@ def test_playback_complete_starts_continuous_followup_capture() -> None:
     assert request.wake_ack_text is None
 
 
+def test_start_focus_session_closes_conversation_after_reply_playback() -> None:
+    _install_ros_message_stubs()
+
+    node = _build_test_node()
+    started_at_ms = now_ms()
+    node._orchestrator.dispatch(SessionEventType.START_LISTENING, session_id="s1")
+    conversation = node._start_conversation(session_id="s1", started_at_ms=started_at_ms)
+    node._orchestrator.dispatch(SessionEventType.END_OF_SPEECH, session_id="s1")
+    node._orchestrator.dispatch(SessionEventType.START_ASR, session_id="s1")
+    node._orchestrator.dispatch(SessionEventType.ASR_COMPLETE, session_id="s1")
+
+    node._handle_dialog_reply(
+        _Msg(
+            DialogReplyEnvelope(
+                session_id="s1",
+                reply_text="好的，开始专注。",
+                created_at_ms=20,
+                session_started_at_ms=started_at_ms,
+                latency_ms=100,
+                actions=[
+                    {
+                        "name": "start_focus_session",
+                        "arguments": {"duration_minutes": 25, "mode": "pomodoro"},
+                    }
+                ],
+                conversation_id=conversation.conversation_id,
+                turn_index=1,
+            ).to_json()
+        )
+    )
+
+    assert "s1" in node._close_after_playback_sessions
+    assert "s1" in node._followup_after_playback_sessions
+    assert node._orchestrator.state is AssistantState.SPEAKING
+
+    node._handle_playback_state(
+        _Msg(
+            PlaybackStateEnvelope(
+                session_id="s1",
+                state="completed",
+                created_at_ms=30,
+                session_started_at_ms=started_at_ms,
+                latency_ms=0,
+                conversation_id=conversation.conversation_id,
+                turn_index=1,
+            ).to_json()
+        )
+    )
+
+    assert node._orchestrator.state is AssistantState.IDLE
+    assert node._active_conversation is None
+    assert node._capture_request_publisher.messages == []
+
+
 def test_wake_ack_playback_complete_does_not_start_followup_capture() -> None:
     _install_ros_message_stubs()
 

@@ -59,6 +59,14 @@ def _read_float_env(name: str, default: float) -> float:
         return default
 
 
+def _read_camera_rotate_env(name: str, default: int) -> int:
+    value = _read_int_env(name, default)
+    normalized = value % 360
+    if normalized in {0, 90, 180, 270}:
+        return normalized
+    return default
+
+
 def _normalize_channel_select(value: str | None) -> str:
     normalized = (value or "left").strip().lower()
     if normalized in {"left", "right"}:
@@ -182,10 +190,18 @@ class EndpointConfig:
     focus_camera_width: int
     focus_camera_height: int
     focus_camera_fps: int
+    camera_rotate_degrees: int
     focus_snapshot_interval_seconds: int
     focus_phone_roi: str
     focus_phone_roi_edge_threshold: float
     focus_tracking_target_label: str
+    flowmate_sync_enabled: bool
+    flowmate_base_url: str
+    flowmate_device_token: str | None
+    flowmate_device_id: str
+    flowmate_user_id: int
+    flowmate_timeout_seconds: float
+    flowmate_pending_queue_path: str
     tracking_pan_gpio_pin: int
     tracking_tilt_gpio_pin: int
     tracking_use_pigpio: bool
@@ -506,6 +522,7 @@ class EndpointConfig:
             focus_camera_width=max(160, _read_int_env("ASSISTANT_FOCUS_CAMERA_WIDTH", 1280)),
             focus_camera_height=max(120, _read_int_env("ASSISTANT_FOCUS_CAMERA_HEIGHT", 720)),
             focus_camera_fps=max(1, _read_int_env("ASSISTANT_FOCUS_CAMERA_FPS", 30)),
+            camera_rotate_degrees=_read_camera_rotate_env("ASSISTANT_CAMERA_ROTATE", 0),
             focus_snapshot_interval_seconds=max(
                 1, _read_int_env("ASSISTANT_FOCUS_SNAPSHOT_INTERVAL_SECONDS", 30)
             ),
@@ -520,6 +537,26 @@ class EndpointConfig:
             .strip()
             .lower()
             or "face",
+            flowmate_sync_enabled=_read_bool_env("FLOWMATE_SYNC_ENABLED", False),
+            flowmate_base_url=os.environ.get("FLOWMATE_BASE_URL", "").strip().rstrip("/"),
+            flowmate_device_token=(
+                os.environ.get("FLOWMATE_DEVICE_TOKEN", "").strip()
+                or _read_optional_text_file(os.environ.get("FLOWMATE_DEVICE_TOKEN_FILE"))
+            ),
+            flowmate_device_id=os.environ.get("FLOWMATE_DEVICE_ID", "pi-001").strip()
+            or "pi-001",
+            flowmate_user_id=max(1, _read_int_env("FLOWMATE_USER_ID", 1)),
+            flowmate_timeout_seconds=max(
+                0.1,
+                _read_float_env("FLOWMATE_TIMEOUT_SECONDS", 5.0),
+            ),
+            flowmate_pending_queue_path=os.environ.get(
+                "FLOWMATE_PENDING_QUEUE_PATH",
+                os.path.join(
+                    os.environ.get("ASSISTANT_LOG_DIR", "/tmp/pi-voice-terminal"),
+                    "flowmate_sync_pending.jsonl",
+                ),
+            ),
             tracking_pan_gpio_pin=_read_int_env("ASSISTANT_TRACKING_PAN_GPIO_PIN", 12),
             tracking_tilt_gpio_pin=_read_int_env("ASSISTANT_TRACKING_TILT_GPIO_PIN", 23),
             tracking_use_pigpio=_read_bool_env("ASSISTANT_TRACKING_USE_PIGPIO", False),
@@ -538,11 +575,11 @@ class EndpointConfig:
             ),
             tracking_detection_threshold=max(
                 0.05,
-                min(0.99, _read_float_env("ASSISTANT_TRACKING_DETECTION_THRESHOLD", 0.6)),
+                min(0.99, _read_float_env("ASSISTANT_TRACKING_DETECTION_THRESHOLD", 0.5)),
             ),
             tracking_min_target_area_ratio=max(
                 0.001,
-                _read_float_env("ASSISTANT_TRACKING_MIN_TARGET_AREA_RATIO", 0.015),
+                _read_float_env("ASSISTANT_TRACKING_MIN_TARGET_AREA_RATIO", 0.008),
             ),
             tracking_pan_initial_angle=_read_float_env(
                 "ASSISTANT_TRACKING_PAN_INITIAL_ANGLE", 0.0

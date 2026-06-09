@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 
@@ -61,6 +62,12 @@ _DEFAULT_RUNTIME_NODE_SPECS = (
         class_name="FocusGuardianNode",
     ),
     RuntimeNodeSpec(
+        node_name="flowmate_sync_node",
+        executable="flowmate_sync_node",
+        module="pi_voice_terminal.nodes.flowmate_sync_node",
+        class_name="FlowMateSyncNode",
+    ),
+    RuntimeNodeSpec(
         node_name="mqtt_bridge_node",
         executable="mqtt_bridge_node",
         module="pi_voice_terminal.nodes.mqtt_bridge_node",
@@ -87,7 +94,22 @@ _DEFAULT_RUNTIME_NODE_SPECS = (
 )
 
 
+def _env_enabled(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 def default_runtime_node_specs(*, include_metrics: bool = True) -> tuple[RuntimeNodeSpec, ...]:
-    if include_metrics:
-        return _DEFAULT_RUNTIME_NODE_SPECS
-    return _DEFAULT_RUNTIME_NODE_SPECS[:-1]
+    specs = _DEFAULT_RUNTIME_NODE_SPECS
+    if not _env_enabled("FLOWMATE_SYNC_ENABLED", False):
+        specs = tuple(spec for spec in specs if spec.executable != "flowmate_sync_node")
+    if not include_metrics:
+        specs = tuple(spec for spec in specs if spec.executable != "metrics_node")
+    return specs

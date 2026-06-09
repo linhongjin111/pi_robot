@@ -6,7 +6,7 @@ from ..core.envelopes import TrackingCommandEnvelope, now_ms
 
 
 class PlaceholderServoAdapter:
-    def start_tracking(self, target_label: str = "person") -> str:
+    def start_tracking(self, target_label: str = "face") -> str:
         return f"tracking pending gpio wiring for {target_label}"
 
     def stop_tracking(self) -> str:
@@ -32,10 +32,10 @@ class TrackingServoAdapter:
     def __init__(self, publish_command: Callable[[TrackingCommandEnvelope], None]) -> None:
         self._publish_command = publish_command
 
-    def start_tracking(self, target_label: str = "person") -> str:
-        label = target_label.strip().lower() if isinstance(target_label, str) else "person"
+    def start_tracking(self, target_label: str = "face") -> str:
+        label = target_label.strip().lower() if isinstance(target_label, str) else "face"
         if label not in {"person", "face"}:
-            label = "person"
+            label = "face"
         self._publish_command(
             TrackingCommandEnvelope(
                 command="start",

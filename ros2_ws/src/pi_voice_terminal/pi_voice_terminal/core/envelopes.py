@@ -47,6 +47,15 @@ def _parse_receipts(items: list[dict[str, Any]] | None) -> list[SkillReceipt]:
     return receipts
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class JsonEnvelope:
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -285,6 +294,8 @@ class DisplayCommandEnvelope(JsonEnvelope):
     expression: str
     created_at_ms: int
     duration_ms: int = 2000
+    mode: str = "preset"
+    face: dict[str, Any] | None = None
     source: str = "tool_hub"
     reason: str | None = None
 
@@ -296,6 +307,8 @@ class DisplayCommandEnvelope(JsonEnvelope):
             expression=str(data.get("expression", "")),
             created_at_ms=int(data.get("created_at_ms", 0)),
             duration_ms=int(data.get("duration_ms", 2000)),
+            mode=str(data.get("mode", "preset")),
+            face=data.get("face") if isinstance(data.get("face"), dict) else None,
             source=str(data.get("source", "tool_hub")),
             reason=str(data.get("reason")) if isinstance(data.get("reason"), str) else None,
         )
@@ -643,6 +656,14 @@ class FocusEventEnvelope(JsonEnvelope):
     created_at_ms: int
     snapshot_path: str | None = None
     source: str = "focus_guardian_node"
+    score: int | None = None
+    started_at_ms: int | None = None
+    ended_at_ms: int | None = None
+    target_minutes: int = 0
+    effective_seconds: int = 0
+    away_count: int = 0
+    unstable_count: int = 0
+    phone_missing_count: int = 0
 
     @classmethod
     def from_json(cls, raw: str) -> "FocusEventEnvelope":
@@ -657,4 +678,12 @@ class FocusEventEnvelope(JsonEnvelope):
                 str(data.get("snapshot_path")) if isinstance(data.get("snapshot_path"), str) else None
             ),
             source=str(data.get("source", "focus_guardian_node")),
+            score=_optional_int(data.get("score")),
+            started_at_ms=_optional_int(data.get("started_at_ms")),
+            ended_at_ms=_optional_int(data.get("ended_at_ms")),
+            target_minutes=int(data.get("target_minutes", 0)),
+            effective_seconds=int(data.get("effective_seconds", 0)),
+            away_count=int(data.get("away_count", 0)),
+            unstable_count=int(data.get("unstable_count", 0)),
+            phone_missing_count=int(data.get("phone_missing_count", 0)),
         )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from typing import Any
 
 SUPPORTED_FACE_EXPRESSIONS = (
     "neutral",
@@ -12,6 +13,12 @@ SUPPORTED_FACE_EXPRESSIONS = (
     "surprised",
     "error",
 )
+
+SUPPORTED_CUSTOM_FACE_EYES = ("dot", "round", "sleepy", "wink", "heart", "sparkle", "angry")
+SUPPORTED_CUSTOM_FACE_MOUTHS = ("flat", "smile", "omega", "open", "sad", "surprised")
+SUPPORTED_CUSTOM_FACE_EYEBROWS = ("none", "raised", "angry", "worried")
+SUPPORTED_CUSTOM_FACE_DECORATIONS = ("none", "tears", "sweat", "music_note")
+SUPPORTED_CUSTOM_FACE_ANIMATIONS = ("none", "blink", "bounce", "talk", "pulse")
 
 
 _EXPRESSION_ALIASES = {
@@ -50,6 +57,55 @@ def normalize_face_expression(value: object) -> str | None:
     if normalized in SUPPORTED_FACE_EXPRESSIONS:
         return normalized
     return _EXPRESSION_ALIASES.get(normalized)
+
+
+@dataclass(frozen=True)
+class CustomFaceSpec:
+    eyes: str = "round"
+    mouth: str = "smile"
+    eyebrows: str = "none"
+    cheeks: bool = False
+    decoration: str = "none"
+    animation: str = "none"
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "CustomFaceSpec | None":
+        if not isinstance(value, dict):
+            return None
+        eyes = _enum_value(value.get("eyes", "round"), SUPPORTED_CUSTOM_FACE_EYES)
+        mouth = _enum_value(value.get("mouth", "smile"), SUPPORTED_CUSTOM_FACE_MOUTHS)
+        eyebrows = _enum_value(value.get("eyebrows", "none"), SUPPORTED_CUSTOM_FACE_EYEBROWS)
+        decoration = _enum_value(
+            value.get("decoration", "none"),
+            SUPPORTED_CUSTOM_FACE_DECORATIONS,
+        )
+        animation = _enum_value(value.get("animation", "none"), SUPPORTED_CUSTOM_FACE_ANIMATIONS)
+        if None in {eyes, mouth, eyebrows, decoration, animation}:
+            return None
+        return cls(
+            eyes=eyes or "round",
+            mouth=mouth or "smile",
+            eyebrows=eyebrows or "none",
+            cheeks=bool(value.get("cheeks", False)),
+            decoration=decoration or "none",
+            animation=animation or "none",
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def normalize_custom_face_spec(value: object) -> CustomFaceSpec | None:
+    if isinstance(value, CustomFaceSpec):
+        return value
+    return CustomFaceSpec.from_mapping(value)
+
+
+def _enum_value(value: object, allowed: tuple[str, ...]) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized if normalized in allowed else None
 
 
 @dataclass

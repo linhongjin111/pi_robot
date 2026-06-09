@@ -23,6 +23,7 @@ from pi_voice_terminal.core.envelopes import (
     DialogChunkEnvelope,
     DialogReplyEnvelope,
     DialogRequestEnvelope,
+    FocusEventEnvelope,
     ToolCallEnvelope,
     TtsRequestEnvelope,
 )
@@ -921,6 +922,28 @@ def test_dialog_reply_and_action_result_round_trip() -> None:
     assert parsed_result.source == "focus_guardian_node"
 
 
+def test_focus_event_envelope_round_trips_finished_stats() -> None:
+    event = FocusEventEnvelope(
+        focus_session_id="focus-1",
+        event_type="finished",
+        severity="info",
+        message="done",
+        created_at_ms=3000,
+        score=86,
+        started_at_ms=1000,
+        ended_at_ms=3000,
+        target_minutes=45,
+        effective_seconds=2400,
+        away_count=1,
+        unstable_count=0,
+        phone_missing_count=1,
+    )
+
+    parsed = FocusEventEnvelope.from_json(event.to_json())
+
+    assert parsed == event
+
+
 def test_endpoint_config_reads_token_file(tmp_path: Path, monkeypatch) -> None:
     token_file = tmp_path / "gateway.token"
     token_file.write_text("secret-token\n", encoding="utf-8")
@@ -965,6 +988,22 @@ def test_endpoint_config_can_disable_streaming_tts(monkeypatch) -> None:
     config = EndpointConfig.from_env()
 
     assert config.streaming_tts_enabled is False
+
+
+def test_endpoint_config_reads_camera_rotation(monkeypatch) -> None:
+    monkeypatch.setenv("ASSISTANT_CAMERA_ROTATE", "180")
+
+    config = EndpointConfig.from_env()
+
+    assert config.camera_rotate_degrees == 180
+
+
+def test_endpoint_config_ignores_invalid_camera_rotation(monkeypatch) -> None:
+    monkeypatch.setenv("ASSISTANT_CAMERA_ROTATE", "45")
+
+    config = EndpointConfig.from_env()
+
+    assert config.camera_rotate_degrees == 0
 
 
 def test_endpoint_config_defaults_to_qwen_tts_with_asr_key_fallback(monkeypatch) -> None:

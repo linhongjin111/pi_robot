@@ -476,7 +476,7 @@ def build_openclaw_chat_request(user_text: str) -> OpenClawChatRequest:
             '{"reply_text":"绿灯已经打开。","actions":[{"name":"set_led","arguments":{"on":true,"color":"green"}}]}。'
             "可用技能只有 set_led、servo_wave、servo_shake、servo_nod、start_tracking、stop_tracking、query_status、set_volume。"
             "servo_shake 表示左右摇头；servo_nod 表示上下点头；servo_wave 表示组合摆动。"
-            "start_tracking 表示摄像头和云台开始看着用户，arguments 可为 {\"target_label\":\"person\"} 或 {\"target_label\":\"face\"}；stop_tracking 的 arguments 必须是空对象。"
+            "start_tracking 表示摄像头和云台开始看着用户，默认使用 {\"target_label\":\"face\"} 做人脸跟踪；只有明确要求跟踪整个人时才使用 {\"target_label\":\"person\"}；stop_tracking 的 arguments 必须是空对象。"
             "颜色只允许 red、green、blue；音量范围 0 到 100；query_status 的 arguments 必须是空对象。"
             f"用户请求：{request}"
         ),

@@ -6,6 +6,7 @@ from time import monotonic, sleep
 from std_msgs.msg import String
 
 from ._ros import Node, rclpy, require_rclpy
+from ..adapters.camera_adapter import apply_camera_rotation
 from ..core.config import EndpointConfig
 from ..core.envelopes import TrackingCommandEnvelope, TrackingStateEnvelope, now_ms
 from ..core.topics import ASSISTANT_TRACKING_COMMAND_TOPIC, ASSISTANT_TRACKING_STATE_TOPIC
@@ -13,6 +14,7 @@ from ..core.tracking import (
     DetectionBox,
     ServoTracker,
     ServoTrackingConfig,
+    SmoothedDetectionTracker,
     parse_tflite_detection_outputs,
 )
 
@@ -310,6 +312,7 @@ class VisionTrackingNode(Node):
             min_target_area_ratio=self._config.tracking_min_target_area_ratio,
         )
         self._tracker = ServoTracker(tracking_config)
+        self._detection_smoother = SmoothedDetectionTracker(history_size=5, hold_frames=3)
         self._servo_rig = PanTiltServoRig(
             pan_pin=self._config.tracking_pan_gpio_pin,
             tilt_pin=self._config.tracking_tilt_gpio_pin,
@@ -326,7 +329,7 @@ class VisionTrackingNode(Node):
         )
         self._cap = None
         self._enabled = False
-        self._target_label = "person"
+        self._target_label = "face"
         self._stable_target_frames = 0
         self._missed_frames = 0
         self._last_seen_at_ms: int | None = None
@@ -356,9 +359,10 @@ class VisionTrackingNode(Node):
         command = TrackingCommandEnvelope.from_json(msg.data)
         normalized = command.command.strip().lower()
         if normalized in {"start", "resume"}:
-            self._target_label = (command.target_label or "person").strip().lower() or "person"
+            self._target_label = (command.target_label or "face").strip().lower() or "face"
             self._enabled = True
             self._error = None
+            self._detection_smoother.reset()
             self._open_camera()
         elif normalized == "wave":
             self._wave_servos(count=command.count)
@@ -371,6 +375,7 @@ class VisionTrackingNode(Node):
             self._stable_target_frames = 0
             self._missed_frames = 0
             self._last_detection_label = None
+            self._detection_smoother.reset()
             self._servo_rig.detach()
             if normalized == "stop":
                 self._close_camera()
@@ -462,8 +467,10 @@ class VisionTrackingNode(Node):
             self._missed_frames += 1
             self._publish_state("frame unavailable")
             return
+        frame = apply_camera_rotation(frame, self._config.camera_rotate_degrees)
 
-        detection = self._detector.detect(frame, self._target_label)
+        raw_detection = self._detector.detect(frame, self._target_label)
+        detection = self._detection_smoother.update(raw_detection)
         update = self._tracker.update(detection)
         if detection is None:
             self._stable_target_frames = 0

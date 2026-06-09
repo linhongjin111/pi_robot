@@ -2,9 +2,13 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from ..core.face_expression import CustomFaceSpec, normalize_custom_face_spec
+
 
 class FaceDisplayDevice(Protocol):
     def show_expression(self, expression: str, *, frame_index: int = 0) -> None: ...
+
+    def show_custom_face(self, spec: CustomFaceSpec, *, frame_index: int = 0) -> None: ...
 
     def clear(self) -> None: ...
 
@@ -15,13 +19,21 @@ class NullFaceDisplayAdapter:
     def __init__(self) -> None:
         self.last_expression = "neutral"
         self.last_frame_index = 0
+        self.last_custom_face: CustomFaceSpec | None = None
 
     def show_expression(self, expression: str, *, frame_index: int = 0) -> None:
         self.last_expression = expression
         self.last_frame_index = frame_index
+        self.last_custom_face = None
+
+    def show_custom_face(self, spec: CustomFaceSpec, *, frame_index: int = 0) -> None:
+        self.last_expression = "custom"
+        self.last_frame_index = frame_index
+        self.last_custom_face = spec
 
     def clear(self) -> None:
         self.last_expression = "neutral"
+        self.last_custom_face = None
 
     def close(self) -> None:
         self.clear()
@@ -161,6 +173,187 @@ def render_face_expression(expression: str, *, width: int, height: int, frame_in
     return canvas.to_ssd1306_pages()
 
 
+def render_custom_face_expression(
+    spec: CustomFaceSpec | dict[str, object],
+    *,
+    width: int,
+    height: int,
+    frame_index: int = 0,
+) -> bytes:
+    normalized = normalize_custom_face_spec(spec)
+    if normalized is None:
+        return render_face_expression("neutral", width=width, height=height, frame_index=frame_index)
+
+    canvas = _MonoCanvas(width, height)
+    left_eye_x = width // 3
+    right_eye_x = (width * 2) // 3
+    eye_y = max(12, height // 3)
+    mouth_y = min(height - 14, (height * 2) // 3 + 4)
+    phase = frame_index % 24
+    bounce = -1 if phase < 8 else 0 if phase < 16 else 1
+    pulse = 1 if phase < 12 else 0
+    eye_offset_y = bounce if normalized.animation == "bounce" else 0
+    blink = normalized.animation == "blink" and phase in {0, 1}
+
+    _draw_custom_eyebrows(canvas, normalized.eyebrows, left_eye_x, right_eye_x, eye_y)
+    _draw_custom_eyes(
+        canvas,
+        normalized.eyes,
+        left_eye_x,
+        right_eye_x,
+        eye_y + eye_offset_y,
+        blink=blink,
+        pulse=pulse if normalized.animation == "pulse" else 0,
+    )
+    if normalized.cheeks:
+        canvas.ellipse(left_eye_x - 18, mouth_y - 4, 3, 2)
+        canvas.ellipse(right_eye_x + 18, mouth_y - 4, 3, 2)
+    _draw_custom_mouth(
+        canvas,
+        normalized.mouth,
+        width // 2,
+        mouth_y,
+        frame_index=frame_index,
+        talk=normalized.animation == "talk",
+    )
+    _draw_custom_decoration(canvas, normalized.decoration, width, height, left_eye_x, right_eye_x, eye_y)
+    return canvas.to_ssd1306_pages()
+
+
+def _draw_custom_eyebrows(
+    canvas: _MonoCanvas,
+    eyebrows: str,
+    left_eye_x: int,
+    right_eye_x: int,
+    eye_y: int,
+) -> None:
+    brow_y = eye_y - 16
+    if eyebrows == "raised":
+        canvas.line(left_eye_x - 9, brow_y, left_eye_x + 9, brow_y - 3)
+        canvas.line(right_eye_x - 9, brow_y - 3, right_eye_x + 9, brow_y)
+    elif eyebrows == "angry":
+        canvas.line(left_eye_x - 10, brow_y - 4, left_eye_x + 10, brow_y + 2)
+        canvas.line(right_eye_x - 10, brow_y + 2, right_eye_x + 10, brow_y - 4)
+    elif eyebrows == "worried":
+        canvas.line(left_eye_x - 10, brow_y + 2, left_eye_x + 10, brow_y - 4)
+        canvas.line(right_eye_x - 10, brow_y - 4, right_eye_x + 10, brow_y + 2)
+
+
+def _draw_custom_eyes(
+    canvas: _MonoCanvas,
+    eyes: str,
+    left_eye_x: int,
+    right_eye_x: int,
+    eye_y: int,
+    *,
+    blink: bool,
+    pulse: int,
+) -> None:
+    if blink:
+        canvas.rect(left_eye_x - 9, eye_y, 18, 3)
+        canvas.rect(right_eye_x - 9, eye_y, 18, 3)
+        return
+    if eyes == "dot":
+        canvas.ellipse(left_eye_x, eye_y, 5 + pulse, 5 + pulse)
+        canvas.ellipse(right_eye_x, eye_y, 5 + pulse, 5 + pulse)
+    elif eyes == "sleepy":
+        canvas.rect(left_eye_x - 10, eye_y, 20, 3)
+        canvas.rect(right_eye_x - 10, eye_y, 20, 3)
+        canvas.line(left_eye_x - 9, eye_y + 2, left_eye_x + 8, eye_y + 5)
+        canvas.line(right_eye_x - 8, eye_y + 5, right_eye_x + 9, eye_y + 2)
+    elif eyes == "wink":
+        canvas.rect(left_eye_x - 10, eye_y, 20, 3)
+        canvas.ellipse(right_eye_x, eye_y, 8 + pulse, 10 + pulse)
+    elif eyes == "heart":
+        _draw_heart(canvas, left_eye_x, eye_y, scale=1 + pulse)
+        _draw_heart(canvas, right_eye_x, eye_y, scale=1 + pulse)
+    elif eyes == "sparkle":
+        _draw_sparkle(canvas, left_eye_x, eye_y, size=8 + pulse)
+        _draw_sparkle(canvas, right_eye_x, eye_y, size=8 + pulse)
+    elif eyes == "angry":
+        canvas.line(left_eye_x - 8, eye_y - 7, left_eye_x + 8, eye_y + 7)
+        canvas.line(right_eye_x - 8, eye_y + 7, right_eye_x + 8, eye_y - 7)
+    else:
+        canvas.ellipse(left_eye_x, eye_y, 8 + pulse, 10 + pulse)
+        canvas.ellipse(right_eye_x, eye_y, 8 + pulse, 10 + pulse)
+        canvas.ellipse(left_eye_x - 3, eye_y - 4, 2, 3, value=0)
+        canvas.ellipse(right_eye_x - 3, eye_y - 4, 2, 3, value=0)
+
+
+def _draw_custom_mouth(
+    canvas: _MonoCanvas,
+    mouth: str,
+    center_x: int,
+    mouth_y: int,
+    *,
+    frame_index: int,
+    talk: bool,
+) -> None:
+    if talk:
+        canvas.ellipse(center_x, mouth_y, 12, 4 + (frame_index % 4) * 2)
+    elif mouth == "flat":
+        canvas.rect(center_x - 14, mouth_y, 28, 3)
+    elif mouth == "omega":
+        for delta in range(2):
+            canvas.line(center_x - 10, mouth_y - 2 + delta, center_x - 5, mouth_y + 5 + delta)
+            canvas.line(center_x - 5, mouth_y + 5 + delta, center_x, mouth_y + 1 + delta)
+            canvas.line(center_x, mouth_y + 1 + delta, center_x + 5, mouth_y + 5 + delta)
+            canvas.line(center_x + 5, mouth_y + 5 + delta, center_x + 10, mouth_y - 2 + delta)
+    elif mouth == "open":
+        canvas.ellipse(center_x, mouth_y, 10, 9)
+    elif mouth == "sad":
+        for delta in range(2):
+            canvas.line(center_x - 16, mouth_y + 6 + delta, center_x, mouth_y - 2 + delta)
+            canvas.line(center_x, mouth_y - 2 + delta, center_x + 16, mouth_y + 6 + delta)
+    elif mouth == "surprised":
+        canvas.ellipse(center_x, mouth_y, 7, 9)
+    else:
+        for delta in range(3):
+            canvas.line(center_x - 16, mouth_y - delta, center_x - 6, mouth_y + 6 - delta)
+            canvas.line(center_x - 6, mouth_y + 6 - delta, center_x + 6, mouth_y + 6 - delta)
+            canvas.line(center_x + 6, mouth_y + 6 - delta, center_x + 16, mouth_y - delta)
+
+
+def _draw_custom_decoration(
+    canvas: _MonoCanvas,
+    decoration: str,
+    width: int,
+    height: int,
+    left_eye_x: int,
+    right_eye_x: int,
+    eye_y: int,
+) -> None:
+    if decoration == "tears":
+        canvas.ellipse(left_eye_x - 12, eye_y + 12, 2, 5)
+        canvas.ellipse(right_eye_x + 12, eye_y + 12, 2, 5)
+    elif decoration == "sweat":
+        canvas.ellipse(right_eye_x + 18, eye_y - 10, 3, 5)
+        canvas.line(right_eye_x + 18, eye_y - 16, right_eye_x + 15, eye_y - 10)
+    elif decoration == "music_note":
+        note_x = width - 24
+        note_y = max(10, height // 4)
+        canvas.line(note_x, note_y, note_x, note_y + 14)
+        canvas.line(note_x, note_y, note_x + 8, note_y + 3)
+        canvas.ellipse(note_x - 3, note_y + 16, 4, 3)
+
+
+def _draw_sparkle(canvas: _MonoCanvas, cx: int, cy: int, *, size: int) -> None:
+    canvas.line(cx, cy - size, cx, cy + size)
+    canvas.line(cx - size, cy, cx + size, cy)
+    canvas.line(cx - size // 2, cy - size // 2, cx + size // 2, cy + size // 2)
+    canvas.line(cx + size // 2, cy - size // 2, cx - size // 2, cy + size // 2)
+
+
+def _draw_heart(canvas: _MonoCanvas, cx: int, cy: int, *, scale: int) -> None:
+    radius = max(2, 3 * scale)
+    canvas.ellipse(cx - radius, cy - radius // 2, radius, radius)
+    canvas.ellipse(cx + radius, cy - radius // 2, radius, radius)
+    for delta in range(radius * 2 + 1):
+        y = cy + delta // 2
+        span = max(0, radius * 2 - delta)
+        canvas.line(cx - span, y, cx + span, y)
+
+
 class Ssd1306I2cFaceDisplayAdapter:
     def __init__(
         self,
@@ -188,6 +381,16 @@ class Ssd1306I2cFaceDisplayAdapter:
         self._write_frame(
             render_face_expression(
                 expression,
+                width=self._width,
+                height=self._height,
+                frame_index=frame_index,
+            )
+        )
+
+    def show_custom_face(self, spec: CustomFaceSpec, *, frame_index: int = 0) -> None:
+        self._write_frame(
+            render_custom_face_expression(
+                spec,
                 width=self._width,
                 height=self._height,
                 frame_index=frame_index,

@@ -45,6 +45,7 @@ setup(
             "expression_display_node = pi_voice_terminal.nodes.expression_display_node:main",
             "focus_sensor_node = pi_voice_terminal.nodes.focus_sensor_node:main",
             "focus_guardian_node = pi_voice_terminal.nodes.focus_guardian_node:main",
+            "flowmate_sync_node = pi_voice_terminal.nodes.flowmate_sync_node:main",
             "vision_tracking_node = pi_voice_terminal.nodes.vision_tracking_node:main",
             "mqtt_bridge_node = pi_voice_terminal.nodes.mqtt_bridge_node:main",
             "serial_rpc_bridge_node = pi_voice_terminal.nodes.serial_rpc_bridge_node:main",

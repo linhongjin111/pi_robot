@@ -4,6 +4,25 @@ from pathlib import Path
 from time import time
 
 
+def normalize_camera_rotate_degrees(value: int) -> int:
+    normalized = int(value) % 360
+    return normalized if normalized in {0, 90, 180, 270} else 0
+
+
+def apply_camera_rotation(frame, rotate_degrees: int):
+    rotate_degrees = normalize_camera_rotate_degrees(rotate_degrees)
+    if rotate_degrees == 0 or frame is None:
+        return frame
+
+    import cv2  # type: ignore[import-not-found]
+
+    if rotate_degrees == 90:
+        return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    if rotate_degrees == 180:
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+
 class UsbCameraSnapshotAdapter:
     def __init__(
         self,
@@ -13,11 +32,13 @@ class UsbCameraSnapshotAdapter:
         height: int,
         fps: int,
         output_dir: str,
+        rotate_degrees: int = 0,
     ) -> None:
         self._camera_index = camera_index
         self._width = width
         self._height = height
         self._fps = fps
+        self._rotate_degrees = normalize_camera_rotate_degrees(rotate_degrees)
         self._output_dir = Path(output_dir)
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -40,7 +61,7 @@ class UsbCameraSnapshotAdapter:
                 ok, candidate = cap.read()
                 if ok:
                     frame = candidate
-            return frame
+            return apply_camera_rotation(frame, self._rotate_degrees)
         finally:
             cap.release()
 

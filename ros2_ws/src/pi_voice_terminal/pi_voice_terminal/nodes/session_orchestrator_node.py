@@ -340,6 +340,8 @@ class SessionOrchestratorNode(Node):
         spoken_reply = envelope.reply_text.strip()
         actions = envelope.actions
         has_streamed_reply = envelope.session_id in self._streaming_sessions
+        if self._actions_start_focus_session(actions):
+            self._mark_close_after_playback(envelope.session_id)
         if actions and not spoken_reply and not has_streamed_reply:
             self.get_logger().warning(
                 "dialog reply contained actions without spoken answer; "
@@ -760,6 +762,14 @@ class SessionOrchestratorNode(Node):
     def _mark_followup_after_playback(self, session_id: str) -> None:
         self._ensure_conversation_runtime_fields()
         self._followup_after_playback_sessions.add(session_id)
+
+    def _mark_close_after_playback(self, session_id: str) -> None:
+        self._ensure_conversation_runtime_fields()
+        self._close_after_playback_sessions.add(session_id)
+
+    @staticmethod
+    def _actions_start_focus_session(actions: list[dict[str, object]]) -> bool:
+        return any(action.get("name") == "start_focus_session" for action in actions)
 
     def _cleanup_session(self, session_id: str) -> None:
         self._session_to_conversation.pop(session_id, None)

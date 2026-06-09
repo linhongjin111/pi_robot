@@ -37,6 +37,11 @@ RUN PIP_DEFAULT_TIMEOUT=180 python3 -m pip install --retries 5 --no-cache-dir --
     websockets
 
 RUN PIP_DEFAULT_TIMEOUT=300 python3 -m pip install --retries 10 --no-cache-dir --break-system-packages \
+    --no-deps \
+    --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+    opencv-contrib-python-headless==4.12.0.88
+
+RUN PIP_DEFAULT_TIMEOUT=300 python3 -m pip install --retries 10 --no-cache-dir --break-system-packages \
     --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
     ai-edge-litert==2.1.5
 

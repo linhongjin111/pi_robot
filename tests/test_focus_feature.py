@@ -9,11 +9,18 @@ import pytest
 from pi_voice_terminal.core.contracts import SkillAction
 from pi_voice_terminal.core.envelopes import (
     FocusCommandEnvelope,
+    FocusEventEnvelope,
     FocusObservationEnvelope,
     TrackingCommandEnvelope,
     TrackingStateEnvelope,
 )
-from pi_voice_terminal.core.focus import FocusLogWriter, FocusRules, FocusSession, FocusState
+from pi_voice_terminal.core.focus import (
+    FocusLogWriter,
+    FocusRules,
+    FocusSession,
+    FocusSessionStats,
+    FocusState,
+)
 from pi_voice_terminal.core.local_intent import LocalIntentFastPath
 from pi_voice_terminal.core.tracking import (
     DetectionBox,
@@ -22,6 +29,7 @@ from pi_voice_terminal.core.tracking import (
     FocusTrackingRules,
     ServoTracker,
     ServoTrackingConfig,
+    SmoothedDetectionTracker,
     parse_tflite_detection_outputs,
 )
 
@@ -117,7 +125,7 @@ def test_local_intent_maps_watch_me_to_tracking_tool() -> None:
     assert start is not None
     assert start.dialog.reply_text == "好的，我会看着你。"
     assert start.dialog.actions == [
-        SkillAction(name="start_tracking", arguments={"target_label": "person"})
+        SkillAction(name="start_tracking", arguments={"target_label": "face"})
     ]
     assert stop is not None
     assert stop.dialog.actions == [SkillAction(name="stop_tracking", arguments={})]
@@ -222,6 +230,28 @@ def test_lab07_tflite_parser_accepts_person_class_zero() -> None:
     assert detection is not None
     assert detection.label == "person"
     assert detection.score == pytest.approx(0.95)
+
+
+def test_detection_smoother_averages_and_holds_recent_face() -> None:
+    smoother = SmoothedDetectionTracker(history_size=3, hold_frames=2)
+
+    first = smoother.update(
+        DetectionBox(label="face", score=0.8, xmin=0.40, ymin=0.40, xmax=0.60, ymax=0.60)
+    )
+    second = smoother.update(
+        DetectionBox(label="face", score=0.8, xmin=0.44, ymin=0.40, xmax=0.64, ymax=0.60)
+    )
+    held = smoother.update(None)
+    expired = smoother.update(None)
+    expired = smoother.update(None)
+
+    assert first is not None
+    assert first.center_x == pytest.approx(0.50)
+    assert second is not None
+    assert second.center_x == pytest.approx(0.52)
+    assert held is not None
+    assert held.center_x == pytest.approx(second.center_x)
+    assert expired is None
 
 
 def test_tracking_state_drives_focus_away_unstable_and_recovery() -> None:
@@ -399,6 +429,47 @@ def test_focus_guardian_uses_configured_tracking_target_label() -> None:
 
     assert len(published) == 1
     assert TrackingCommandEnvelope.from_json(published[0]).target_label == "face"
+
+
+def test_focus_guardian_finished_event_includes_sync_stats() -> None:
+    _install_ros_message_stubs()
+    from pi_voice_terminal.nodes.focus_guardian_node import FocusGuardianNode
+
+    published: list[str] = []
+    node = object.__new__(FocusGuardianNode)
+    node._session = None
+    node._event_publisher = type(
+        "Publisher",
+        (),
+        {"publish": lambda self, msg: published.append(msg.data)},
+    )()
+
+    node._emit_event(
+        "finished",
+        "info",
+        "done",
+        stats=FocusSessionStats(
+            focus_session_id="focus-1",
+            target_minutes=45,
+            started_at_ms=1000,
+            ended_at_ms=3000,
+            effective_seconds=2400,
+            away_count=1,
+            phone_missing_count=2,
+            unstable_count=3,
+        ),
+    )
+
+    event = FocusEventEnvelope.from_json(published[0])
+    assert event.focus_session_id == "focus-1"
+    assert event.score == 54
+    assert event.started_at_ms == 1000
+    assert event.ended_at_ms == 3000
+    assert event.target_minutes == 45
+    assert event.effective_seconds == 2400
+    assert event.away_count == 1
+    assert event.phone_missing_count == 2
+    assert event.unstable_count == 3
 
 
 def test_yunet_face_detector_parses_largest_face() -> None:

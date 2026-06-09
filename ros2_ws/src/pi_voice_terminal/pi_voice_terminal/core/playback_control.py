@@ -32,7 +32,7 @@ def apply_playback_state(
     suppress_ms: int,
 ) -> PlaybackControlState:
     suppressed_until = playback_suppressed_until
-    if state in {"synthesized", "playing"}:
+    if state in {"synthesized", "tts_task_started", "tts_first_audio", "playing", "chunk_playing"}:
         return PlaybackControlState(
             playback_active=True,
             playback_suppressed_until=max(

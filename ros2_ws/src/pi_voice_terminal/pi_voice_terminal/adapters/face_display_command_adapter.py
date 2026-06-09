@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 from ..core.envelopes import DisplayCommandEnvelope, now_ms
 
@@ -11,10 +11,12 @@ class FaceDisplayCommandAdapter:
 
     def set_expression(
         self,
-        expression: str,
+        expression: str = "",
         *,
         duration_ms: int = 2000,
         session_id: str = "",
+        mode: str = "preset",
+        face: dict[str, Any] | None = None,
         reason: str = "set_face_expression_tool",
     ) -> str:
         self._publish_command(
@@ -23,10 +25,14 @@ class FaceDisplayCommandAdapter:
                 expression=expression,
                 created_at_ms=now_ms(),
                 duration_ms=duration_ms,
+                mode=mode,
+                face=face,
                 source="tool_hub",
                 reason=reason,
             )
         )
+        if mode == "custom":
+            return f"custom face expression set for {duration_ms}ms"
         return f"face expression set to {expression} for {duration_ms}ms"
 
     def close(self) -> None:
